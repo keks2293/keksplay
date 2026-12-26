@@ -1,0 +1,720 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Играем по очереди — P2P</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2430; --line: #2b3441;
+    --text: #e6edf3; --muted: #8b949e; --accent: #3b82f6; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: radial-gradient(1200px 600px at 50% -10%, #14243c 0%, var(--bg) 60%) no-repeat, var(--bg);
+    color: var(--text); font: 15px/1.5 system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+    min-height: 100vh; display: flex; flex-direction: column;
+  }
+  [hidden] { display: none !important; }
+  .hidden { display: none !important; }
+  header {
+    display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; justify-content: center;
+    padding: 12px 14px; border-bottom: 1px solid var(--line); background: rgba(13,17,23,.75); backdrop-filter: blur(8px);
+    position: sticky; top: 0; z-index: 10;
+  }
+  .brand { font-weight: 700; margin-right: auto; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line); font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .pill b { color: var(--text); font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.err { background: var(--err); }
+  main { width: 100%; max-width: 860px; margin: 0 auto; padding: 16px 14px 40px; display: flex; flex-direction: column; gap: 14px; flex: 1; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 16px; font: inherit; cursor: pointer; touch-action: manipulation; transition: filter .12s, transform .05s;
+  }
+  button:hover:not(:disabled) { filter: brightness(1.15); }
+  button:active:not(:disabled) { transform: scale(.98); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: linear-gradient(180deg, #3b82f6, #2563eb); border-color: #3b82f6; color: #fff; font-weight: 650; }
+  button.ghost { background: transparent; }
+  .big-btn { font-size: 18px; padding: 14px 28px; border-radius: 12px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row.center { justify-content: center; }
+  .grow { flex: 1; min-width: 0; }
+  input[type=text] { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; width: 100%; }
+  input:focus { outline: none; border-color: var(--accent); }
+  .muted { color: var(--muted); } .small { font-size: 12px; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  code, kbd { background: #0a0e14; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
+
+  /* лобби / очередь */
+  #queueCard { text-align: center; padding: 26px 16px; }
+  .eyebrow { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: .1em; }
+  .big { font-size: 76px; font-weight: 800; line-height: 1.05; margin: 8px 0 4px; background: linear-gradient(180deg, #fff, #8fb6f5); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .big.text { font-size: 40px; }
+  .sub { color: var(--text); opacity: .9; }
+  .sub2 { color: var(--muted); font-size: 13px; margin-top: 4px; min-height: 1.2em; }
+  #lobbyView .row { margin-top: 16px; }
+
+  /* сцена */
+  #stageCard { border-color: #2a4a7a; box-shadow: 0 0 0 1px rgba(59,130,246,.25), 0 12px 40px rgba(0,0,0,.35); }
+  .stage-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .rec { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 10px #ef4444; animation: pulse 1.2s infinite; vertical-align: middle; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .turn-timer { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 18px; }
+  .turn-timer .afk { color: var(--warn); font-weight: 500; font-size: 13px; margin-left: 6px; }
+  #videoWrap { position: relative; background: #000; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); aspect-ratio: 16 / 9; width: 100%; }
+  #video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+  .video-wait { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 16px; color: #9aa4b2; font-size: 14px; pointer-events: none; }
+  .overlay-btn { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(13,17,23,.88); border: 1px solid #3b82f6; color: #fff; font-weight: 600; padding: 12px 20px; border-radius: 12px; font-size: 15px; }
+  #videoWrap:fullscreen { aspect-ratio: auto; border-radius: 0; border: 0; }
+  #videoWrap:fullscreen #video { object-fit: contain; }
+
+  /* помощь */
+  .keys { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; font-size: 13px; margin: 0; }
+  .keys dt { white-space: nowrap; } .keys dd { margin: 0; color: var(--muted); }
+  #padBadge { margin-top: 10px; font-size: 13px; }
+  .pad-ok { color: #86efac; } .pad-no { color: var(--muted); }
+
+  /* экранный геймпад (тач) */
+  #touch { display: none; position: fixed; inset: 0; z-index: 60; pointer-events: none; user-select: none; -webkit-user-select: none; }
+  body.playing.show-touch #touch { display: block; }
+  #stickZone { position: absolute; left: max(16px, env(safe-area-inset-left)); bottom: max(18px, env(safe-area-inset-bottom)); width: 168px; height: 168px; pointer-events: auto; touch-action: none; display: grid; place-items: center; }
+  #stickBase { width: 124px; height: 124px; border-radius: 50%; background: radial-gradient(circle at 50% 40%, rgba(59,130,246,.22), rgba(13,17,23,.55)); border: 2px solid rgba(255,255,255,.22); display: grid; place-items: center; touch-action: none; }
+  #stickKnob { width: 54px; height: 54px; border-radius: 50%; background: rgba(230,237,243,.85); box-shadow: 0 4px 14px rgba(0,0,0,.5); pointer-events: none; will-change: transform; }
+  #padBtns { position: absolute; right: max(12px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+  .shoulders { display: flex; gap: 8px; pointer-events: auto; }
+  .shoulders .tbtn { width: 56px; height: 38px; border-radius: 10px; font-size: 13px; }
+  .diamond { display: grid; grid-template-areas: ". y ." "x . b" ". a ."; gap: 6px; pointer-events: auto; }
+  .diamond .y { grid-area: y; } .diamond .x { grid-area: x; } .diamond .b { grid-area: b; } .diamond .a { grid-area: a; }
+  .diamond .tbtn { width: 58px; height: 58px; border-radius: 50%; font-size: 17px; font-weight: 800; }
+  .diamond .tbtn.a { border-color: #22c55e; color: #86efac; }
+  .diamond .tbtn.b { border-color: #ef4444; color: #fca5a5; }
+  .diamond .tbtn.x { border-color: #3b82f6; color: #93c5fd; }
+  .diamond .tbtn.y { border-color: #eab308; color: #fde047; }
+  .extra { display: flex; gap: 6px; pointer-events: auto; }
+  .extra .tbtn { padding: 6px 12px; font-size: 12px; border-radius: 999px; }
+  .tbtn { background: rgba(13,17,23,.62); color: #e6edf3; border: 1.5px solid rgba(255,255,255,.3); backdrop-filter: blur(4px); touch-action: none; user-select: none; -webkit-user-select: none; padding: 0; display: grid; place-items: center; }
+  .tbtn.down { background: rgba(59,130,246,.65); border-color: #93c5fd; transform: scale(.94); }
+  .touch-note { position: absolute; left: 0; right: 0; top: 10px; text-align: center; color: rgba(255,255,255,.55); font-size: 12px; pointer-events: none; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">🎮 Играем по очереди</div>
+  <span class="pill"><span id="connDot" class="dot"></span><span id="connText">не подключено</span></span>
+  <span class="pill">Комната: <b id="roomShow">—</b></span>
+  <span class="pill">Вы: <b id="meShow">—</b></span>
+  <button id="touchToggle" class="ghost" style="padding:4px 10px;font-size:12px" title="Показать/скрыть экранные кнопки">Сенсорные кнопки</button>
+</header>
+
+<main>
+  <!-- подключение (показывается, только если автоподключение не удалось) -->
+  <section id="joinCard" class="card hidden">
+    <h2>Подключение к комнате</h2>
+    <div class="row">
+      <input id="roomInput" class="grow" type="text" placeholder="Код комнаты (например, room-1)" value="room-1" autocomplete="off" spellcheck="false">
+      <button id="connectBtn" class="primary">Подключиться</button>
+    </div>
+    <div class="hint">Код комнаты даёт стример. Если вы открыли ссылку с сайта стримера — комната уже подставлена.</div>
+  </section>
+
+  <!-- лобби / очередь -->
+  <section id="queueCard" class="card hidden">
+    <div id="lobbyView">
+      <div class="eyebrow" id="stateLabel">Ожидание стримера</div>
+      <div class="big" id="posBig">…</div>
+      <div class="sub" id="queueSub"></div>
+      <div class="sub2" id="etaSub"></div>
+      <div class="row center">
+        <button id="joinBtn" class="primary big-btn">Встать в очередь</button>
+        <button id="leaveBtn" class="ghost" hidden>Выйти из очереди</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- сцена: ваш ход -->
+  <section id="stageCard" class="card hidden">
+    <div class="stage-head">
+      <div><span class="rec"></span> <b>ВАШ ХОД</b></div>
+      <div class="turn-timer"><span id="turnLeft">—</span><span id="afkLeft" class="afk"></span></div>
+    </div>
+    <div id="videoWrap">
+      <video id="video" autoplay playsinline></video>
+      <div id="videoWait" class="video-wait">Ожидание видеопотока от стримера…</div>
+      <button id="soundBtn" class="overlay-btn" hidden>🔊 Нажмите, чтобы включить звук</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="fsBtn" class="ghost">⛶ На весь экран</button>
+      <span class="muted small" id="streamInfo"></span>
+    </div>
+    <div class="hint">Управляйте геймпадом, клавиатурой или экранными кнопками. Кнопка Start/Menu отключена. Если 60 секунд не нажимать кнопки — ход перейдёт следующему.</div>
+  </section>
+
+  <!-- справка -->
+  <section class="card" id="helpCard">
+    <h2>Управление с клавиатуры</h2>
+    <dl class="keys">
+      <dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>левый стик (движение)</dd>
+      <dt><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></dt><dd>D-pad (крестовина)</dd>
+      <dt><kbd>Space</kbd> · <kbd>K</kbd> · <kbd>J</kbd> · <kbd>L</kbd></dt><dd>кнопки A · B · X · Y</dd>
+      <dt><kbd>Q</kbd> · <kbd>E</kbd></dt><dd>LB · RB (бамперы)</dd>
+      <dt><kbd>Z</kbd> · <kbd>C</kbd></dt><dd>LT · RT (триггеры)</dd>
+      <dt><kbd>F</kbd> · <kbd>G</kbd> · <kbd>Backspace</kbd></dt><dd>L3 (клик стика) · R3 · Back</dd>
+    </dl>
+    <div class="hint">Физический геймпад (Xbox-раскладка) определяется автоматически. На телефоне нажмите «Сенсорные кнопки» или просто коснитесь экрана — джойстик слева, кнопки справа.</div>
+    <div id="padBadge" class="pad-no">🎮 Геймпад не обнаружен</div>
+  </section>
+</main>
+
+<!-- экранный геймпад -->
+<div id="touch" aria-hidden="true">
+  <div class="touch-note">Левый стик — ходьба · кнопки справа</div>
+  <div id="stickZone"><div id="stickBase"><div id="stickKnob"></div></div></div>
+  <div id="padBtns">
+    <div class="shoulders">
+      <button class="tbtn" data-btn="LT">LT</button>
+      <button class="tbtn" data-btn="LB">LB</button>
+      <button class="tbtn" data-btn="RB">RB</button>
+      <button class="tbtn" data-btn="RT">RT</button>
+    </div>
+    <div class="diamond">
+      <button class="tbtn y" data-btn="Y">Y</button>
+      <button class="tbtn x" data-btn="X">X</button>
+      <button class="tbtn b" data-btn="B">B</button>
+      <button class="tbtn a" data-btn="A">A</button>
+    </div>
+    <div class="extra">
+      <button class="tbtn" data-btn="BACK">⧉ Back</button>
+      <button class="tbtn" data-btn="LS">L3</button>
+      <button class="tbtn" data-btn="RS">R3</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+/* =========================================================================
+   Клиент игрока (Netlify): Trystero 0.27 + WebRTC-приём потока + ввод.
+   URL-параметры: ?room=room-1&app=<appId>&net=mqtt|nostr&pw=<пароль>
+   ========================================================================= */
+const qs = new URLSearchParams(location.search);
+const DEFAULT_APP_ID = 'p2p-game-queue/demo-v1'; // ДОЛЖЕН совпадать с host.html
+let ROOM = (qs.get('room') || 'room-1').trim();
+const APP_ID = qs.get('app') || DEFAULT_APP_ID;
+const NET = (qs.get('net') || 'mqtt').toLowerCase();
+const PW = qs.get('pw') || '';
+const APP_ORIGIN = location.origin;
+
+const $ = id => document.getElementById(id);
+const short = id => (id ? String(id).slice(0, 6) : '—');
+const fmt = ms => { ms = Math.max(0, ms); const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const conn = (kind, text) => { $('connDot').className = 'dot ' + (kind || ''); $('connText').textContent = text; };
+
+/* ---------------- состояние ---------------- */
+let room = null, joinAct = null, leaveAct = null, inputAct = null, stateAct = null;
+let myPeerId = null, hostId = null;
+let latest = null, latestAt = 0;        // последний state от хоста и момент получения
+let currentRole = 'offline';            // offline | idle | waiting | playing
+let wantQueue = false, joinAt = 0;      // хотим ли в очереди (для авто-повтора join)
+let playing = false;
+let pendingStream = null, videoStream = null, sendTimer = null;
+let connecting = false;
+let lastPadText = '';
+
+/* =========================================================================
+   ПОДКЛЮЧЕНИЕ К КОМНАТЕ
+   ========================================================================= */
+async function importTrystero() {
+  const primary = NET === 'nostr' ? 'https://esm.run/trystero' : 'https://esm.run/@trystero-p2p/mqtt';
+  const fallback = NET === 'nostr' ? 'https://esm.sh/trystero@0.27.0' : 'https://esm.sh/@trystero-p2p/mqtt@0.27.0';
+  try { return await import(primary); }
+  catch (e) { console.warn('CDN primary failed:', e); return await import(fallback); }
+}
+
+async function connect(roomName) {
+  if (connecting || room) return;
+  roomName = String(roomName || '').trim();
+  if (!roomName) return;
+  connecting = true;
+  $('connectBtn').disabled = true;
+  conn('warn', 'подключение…');
+  try {
+    const mod = await importTrystero();
+    const cfg = {
+      appId: APP_ID,
+      rtcConfig: {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun.cloudflare.com:3478' },
+          { urls: 'stun:stun.yandex.ru:3478' },
+          // TURN (если у вас или у зрителей симметричный NAT):
+          // { urls: 'turn:turn.example.com:3478', username: '...', credential: '...' },
+        ],
+      },
+    };
+    if (PW) cfg.password = PW;
+
+    room = mod.joinRoom(cfg, roomName);
+    ROOM = roomName;
+
+    joinAct = room.makeAction('join');
+    leaveAct = room.makeAction('leave');
+    inputAct = room.makeAction('input');
+    stateAct = room.makeAction('state');
+
+    /* состояние очереди от хоста */
+    stateAct.onMessage((p, { peerId }) => {
+      if (!p || typeof p !== 'object' || !Array.isArray(p.q)) return;
+      if (peerId !== hostId) {
+        // принимаем state только от «настоящего» хоста: если старый хост ещё в сети — игнорируем чужие сообщения
+        if (hostId && room.getPeers()[hostId]) return;
+        hostId = peerId;
+        latest = null;
+      }
+      latest = p;
+      latestAt = performance.now();
+      refresh();
+    });
+
+    /* хост пропал */
+    room.onPeerLeave(({ peerId }) => {
+      if (peerId === hostId) hostLost();
+    });
+
+    /* видеопоток от хоста */
+    room.onPeerStream((stream, { peerId, metadata }) => {
+      if (metadata && metadata.kind && metadata.kind !== 'game') return;
+      // поток мог прийти раньше первого state — тогда считаем его отправителя хостом
+      if (hostId && peerId !== hostId) return;
+      if (!hostId) hostId = peerId;
+      attachStream(stream);
+    });
+
+    room.onError(err => {
+      console.warn('room error', err);
+      if (err?.code === 'relay-failed') conn('err', 'нет связи с сигналингом');
+    });
+
+    const self = await room.getSelf();
+    myPeerId = self.peerId;
+    $('meShow').textContent = short(myPeerId);
+    $('roomShow').textContent = ROOM;
+    document.title = `Очередь · ${ROOM}`;
+    $('joinCard').classList.add('hidden');
+    $('queueCard').classList.remove('hidden');
+    connecting = false;
+    refresh();
+  } catch (e) {
+    console.error(e);
+    room = null; connecting = false;
+    $('connectBtn').disabled = false;
+    $('joinCard').classList.remove('hidden');
+    $('roomInput').value = roomName;
+    conn('err', 'ошибка подключения');
+    $('stateLabel').textContent = 'Не удалось подключиться';
+    $('posBig').textContent = '…';
+    $('queueSub').textContent = 'Проверьте интернет и нажмите «Подключиться» ещё раз.';
+    $('etaSub').textContent = String(e?.message || e);
+  }
+}
+
+function hostLost() {
+  hostId = null; latest = null;
+  if (playing) endPlay();
+  refresh();
+}
+
+/* кнопки подключения */
+$('connectBtn').addEventListener('click', () => { $('joinCard').classList.add('hidden'); connect($('roomInput').value); });
+$('roomInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('connectBtn').click(); });
+
+/* =========================================================================
+   ЛОББИ / ОЧЕРЕДЬ
+   ========================================================================= */
+$('joinBtn').addEventListener('click', () => {
+  if (!room) return;
+  wantQueue = true; joinAt = performance.now();
+  const send = hostId ? joinAct.send({}, { target: hostId }) : joinAct.send({});
+  send.catch(() => { try { joinAct.send({}); } catch {} });
+  // разблокируем воспроизведение видео со звуком (жест пользователя)
+  refresh();
+});
+$('leaveBtn').addEventListener('click', () => {
+  if (!room) return;
+  wantQueue = false;
+  const send = hostId ? leaveAct.send({}, { target: hostId }) : leaveAct.send({});
+  send.catch(() => {});
+  if (latest && Array.isArray(latest.q)) latest.q = latest.q.filter(p => p !== myPeerId);
+  refresh();
+});
+
+/* Авто-повтор join, пока мы в очереди (страховка от потери пакета/перезапуска хоста) */
+setInterval(() => {
+  if (!room || !myPeerId || !wantQueue || playing) return;
+  if (hostId && latest && Array.isArray(latest.q) && latest.q.includes(myPeerId)) {
+    joinAct.send({}, { target: hostId }).catch(() => {});
+  } else if (!hostId) {
+    joinAct.send({}).catch(() => {});
+  }
+}, 4000);
+
+/* =========================================================================
+   ВИДЕО
+   ========================================================================= */
+const video = $('video');
+video.addEventListener('playing', () => { $('soundBtn').hidden = true; });
+video.addEventListener('loadedmetadata', () => {
+  if (video.videoWidth) $('streamInfo').textContent = `${video.videoWidth}×${video.videoHeight}`;
+});
+$('soundBtn').addEventListener('click', () => {
+  video.play().then(() => { $('soundBtn').hidden = true; }).catch(() => {});
+});
+$('fsBtn').addEventListener('click', () => {
+  const el = $('videoWrap');
+  if (document.fullscreenElement) document.exitFullscreen?.();
+  else el.requestFullscreen?.().then(() => {
+    // на телефоне в полноэкранном режиме пробуем зафиксировать альбомную ориентацию
+    try { screen.orientation?.lock?.('landscape').catch(() => {}); } catch {}
+  }).catch(() => {});
+});
+
+function attachStream(s) {
+  if (!playing) { pendingStream = s; return; }
+  if (videoStream === s) return;
+  videoStream = s;
+  $('streamInfo').textContent = '';
+  video.srcObject = s;
+  video.muted = false;
+  $('videoWait').hidden = true;
+  const p = video.play();
+  if (p && p.then) p.then(() => { $('soundBtn').hidden = true; }).catch(() => { $('soundBtn').hidden = false; });
+  const vt = s.getVideoTracks()[0];
+  vt?.addEventListener('ended', () => {
+    if (videoStream !== s) return;
+    videoStream = null; video.srcObject = null;
+    if (playing) $('videoWait').hidden = false;
+  });
+}
+
+function detachVideo() {
+  pendingStream = null; videoStream = null;
+  try { video.pause(); } catch {}
+  video.srcObject = null;
+  $('soundBtn').hidden = true;
+  $('videoWait').hidden = false;
+  $('streamInfo').textContent = '';
+}
+
+/* =========================================================================
+   ВВОД: клавиатура + физический геймпад + сенсорные кнопки
+   ========================================================================= */
+const kb = new Set();
+const touch = { buttons: new Set(), stick: { id: null, x: 0, y: 0 } };
+
+const KEY_BTN = {
+  Space: 'A', KeyK: 'B', KeyJ: 'X', KeyL: 'Y',
+  KeyQ: 'LB', KeyE: 'RB', KeyF: 'LS', KeyG: 'RS',
+  Backspace: 'BACK',
+  ArrowUp: 'DPAD_UP', ArrowDown: 'DPAD_DOWN', ArrowLeft: 'DPAD_LEFT', ArrowRight: 'DPAD_RIGHT',
+};
+const PREVENT_KEYS = new Set([...Object.keys(KEY_BTN), 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyC']);
+const PAD_BTN = {
+  0: 'A', 1: 'B', 2: 'X', 3: 'Y', 4: 'LB', 5: 'RB', 8: 'BACK',
+  10: 'LS', 11: 'RS', 12: 'DPAD_UP', 13: 'DPAD_DOWN', 14: 'DPAD_LEFT', 15: 'DPAD_RIGHT',
+};
+// 9 = START/MENU и 16 = GUIDE намеренно отсутствуют: они никогда не отправляются
+
+window.addEventListener('keydown', e => {
+  const t = e.target;
+  if (t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  if (!PREVENT_KEYS.has(e.code)) return;
+  if (playing) e.preventDefault();
+  kb.add(e.code);
+});
+window.addEventListener('keyup', e => { kb.delete(e.code); });
+window.addEventListener('blur', () => { kb.clear(); physicalReset(); });
+
+/* --- сенсорный джойстик --- */
+const stickZone = $('stickZone'), stickBase = $('stickBase'), stickKnob = $('stickKnob');
+const STICK_R = 48;
+function stickMove(e) {
+  if (touch.stick.id !== e.pointerId) return;
+  const r = stickBase.getBoundingClientRect();
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  let dx = e.clientX - cx, dy = e.clientY - cy;
+  const len = Math.hypot(dx, dy);
+  if (len > STICK_R) { dx = dx / len * STICK_R; dy = dy / len * STICK_R; }
+  stickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+  touch.stick.x = dx / STICK_R;
+  touch.stick.y = -dy / STICK_R; // вверх = +1
+}
+function stickUp(e) {
+  if (touch.stick.id !== e.pointerId) return;
+  touch.stick.id = null; touch.stick.x = 0; touch.stick.y = 0;
+  stickKnob.style.transform = 'translate(0px, 0px)';
+}
+stickZone.addEventListener('pointerdown', e => {
+  if (!playing || touch.stick.id !== null) return;
+  e.preventDefault();
+  touch.stick.id = e.pointerId;
+  try { stickZone.setPointerCapture(e.pointerId); } catch {}
+  stickMove(e);
+});
+stickZone.addEventListener('pointermove', stickMove);
+stickZone.addEventListener('pointerup', stickUp);
+stickZone.addEventListener('pointercancel', stickUp);
+stickZone.addEventListener('lostpointercapture', stickUp);
+
+/* --- сенсорные кнопки --- */
+document.querySelectorAll('#touch .tbtn').forEach(btn => {
+  const name = btn.dataset.btn;
+  const down = e => {
+    if (!playing) return;
+    e.preventDefault();
+    try { btn.setPointerCapture(e.pointerId); } catch {}
+    touch.buttons.add(name);
+    btn.classList.add('down');
+  };
+  const up = () => { touch.buttons.delete(name); btn.classList.remove('down'); };
+  btn.addEventListener('pointerdown', down);
+  btn.addEventListener('pointerup', up);
+  btn.addEventListener('pointercancel', up);
+  btn.addEventListener('lostpointercapture', up);
+  btn.addEventListener('contextmenu', e => e.preventDefault());
+});
+
+/* --- физический геймпад --- */
+function pollGamepad() {
+  const out = { buttons: [], lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0 };
+  let pad = null;
+  try { pad = (navigator.getGamepads ? [...navigator.getGamepads()] : []).find(g => g && g.connected) || null; } catch {}
+  const txt = pad ? `🎮 Геймпад: ${pad.id}` : '🎮 Геймпад не обнаружен — используйте клавиатуру или экранные кнопки';
+  if (txt !== lastPadText) {
+    lastPadText = txt;
+    const el = $('padBadge');
+    if (el) { el.textContent = txt; el.className = pad ? 'pad-ok' : 'pad-no'; }
+  }
+  if (!pad) return out;
+  const dz = v => (Math.abs(v) < 0.15 ? 0 : v);
+  out.lx = dz(pad.axes[0] || 0); out.ly = dz(pad.axes[1] || 0);
+  out.rx = dz(pad.axes[2] || 0); out.ry = dz(pad.axes[3] || 0);
+  out.lt = pad.buttons[6]?.value || 0;
+  out.rt = pad.buttons[7]?.value || 0;
+  pad.buttons.forEach((b, i) => { const n = PAD_BTN[i]; if (n && b.pressed) out.buttons.push(n); });
+  return out;
+}
+function physicalReset() { /* физический геймпад опрашивается каждый кадр — сбрасывать нечего */ }
+
+/* --- сборка итогового состояния ввода --- */
+function buildInput() {
+  const bs = new Set();
+  let lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
+
+  // клавиатура: WASD -> левый стик (диагонали нормализуются)
+  const kx = (kb.has('KeyD') ? 1 : 0) - (kb.has('KeyA') ? 1 : 0);
+  const ky = (kb.has('KeyW') ? 1 : 0) - (kb.has('KeyS') ? 1 : 0);
+  if (kx || ky) { const n = Math.hypot(kx, ky); lx = kx / n; ly = ky / n; }
+  for (const code of kb) { const b = KEY_BTN[code]; if (b) bs.add(b); }
+  if (kb.has('KeyZ')) lt = 1;
+  if (kb.has('KeyC')) rt = 1;
+
+  // сенсор: джойстик перекрывает клавиатуру, если активен
+  if (touch.stick.id !== null) { lx = touch.stick.x; ly = touch.stick.y; }
+  for (const b of touch.buttons) {
+    if (b === 'LT') lt = Math.max(lt, 1);
+    else if (b === 'RT') rt = Math.max(rt, 1);
+    else bs.add(b);
+  }
+
+  // физический геймпад: стики перекрывают, если отклонены сильнее
+  const pad = pollGamepad();
+  if (Math.hypot(pad.lx, pad.ly) > Math.hypot(lx, ly)) { lx = pad.lx; ly = pad.ly; }
+  rx = pad.rx; ry = pad.ry;
+  lt = Math.max(lt, pad.lt); rt = Math.max(rt, pad.rt);
+  for (const b of pad.buttons) bs.add(b);
+
+  // старт/меню никогда не отправляем (защита продублирована в gamepad_guard.py)
+  bs.delete('START'); bs.delete('MENU'); bs.delete('GUIDE');
+  return { b: [...bs], a: [lx, ly, rx, ry, lt, rt] };
+}
+
+/* =========================================================================
+   ХОД: старт / стоп и отправка ввода
+   ========================================================================= */
+function startPlay() {
+  playing = true;
+  document.body.classList.add('playing');
+  $('queueCard').classList.add('hidden');
+  $('stageCard').classList.remove('hidden');
+  if (pendingStream) { const s = pendingStream; pendingStream = null; attachStream(s); }
+  startInput();
+}
+
+function endPlay() {
+  playing = false;
+  document.body.classList.remove('playing');
+  stopInput();
+  detachVideo();
+  $('stageCard').classList.add('hidden');
+  $('queueCard').classList.remove('hidden');
+}
+
+function startInput() {
+  if (sendTimer) return;
+  sendTimer = setInterval(() => {
+    if (!playing || !hostId || !inputAct) return;
+    try { inputAct.send({ t: 'in', ...buildInput() }, { target: hostId }).catch(() => {}); } catch {}
+  }, 30); // ~33 Гц
+}
+
+function stopInput() {
+  if (sendTimer) { clearInterval(sendTimer); sendTimer = null; }
+  kb.clear();
+  touch.buttons.clear(); touch.stick.id = null; touch.stick.x = 0; touch.stick.y = 0;
+  stickKnob.style.transform = 'translate(0px, 0px)';
+  document.querySelectorAll('#touch .tbtn.down').forEach(b => b.classList.remove('down'));
+}
+
+/* =========================================================================
+   ОТРИСОВКА СОСТОЯНИЯ (вызывается по state и 5 раз/сек)
+   ========================================================================= */
+function refresh() {
+  const now = performance.now();
+
+  if (!room || !myPeerId) { renderOffline('Подключение…', ''); return; }
+
+  if (!latest || !hostId) {
+    if (playing) endPlay();
+    currentRole = 'offline';
+    renderOffline('Ожидание стримера', 'Стример пока не в сети. Как только он откроет комнату, вы подключитесь автоматически.');
+    conn('warn', 'ждём стримера…');
+    return;
+  }
+
+  conn('ok', 'хост на связи');
+  const elapsed = Math.max(0, now - latestAt);
+  const turnLeft = Math.max(0, (latest.turnLeft || 0) - elapsed);
+  const afkLeft = Math.max(0, (latest.afkLeft || 0) - elapsed);
+
+  let role;
+  if (latest.active === myPeerId) role = 'playing';
+  else if (latest.q.includes(myPeerId)) role = 'waiting';
+  else role = 'idle';
+
+  // нас исключили/пропустили, и хост не вернул нас в очередь -> сбрасываем желание
+  if (role === 'idle' && wantQueue && now - joinAt > 2500) wantQueue = false;
+  if (role !== 'idle') wantQueue = (role === 'playing') ? wantQueue : true;
+
+  if (role === 'playing') {
+    if (currentRole !== 'playing') startPlay();
+    $('turnLeft').textContent = fmt(turnLeft);
+    $('afkLeft').textContent = (latest.afkMs > 0) ? `· без ввода ${fmt(afkLeft)}` : '';
+    $('videoWait').hidden = !!videoStream;
+    if (!videoStream) $('videoWait').textContent = latest.captured
+      ? 'Ожидание видеопотока от стримера…'
+      : 'Стример ещё не запустил захват экрана…';
+  } else {
+    if (currentRole === 'playing') endPlay();
+    $('queueCard').classList.remove('hidden');
+    renderLobby(role, { pos: role === 'waiting' ? latest.q.indexOf(myPeerId) + 1 : 0, total: latest.q.length, turnLeft });
+  }
+  currentRole = role;
+}
+
+function renderOffline(label, text) {
+  $('stageCard').classList.add('hidden');
+  $('queueCard').classList.remove('hidden');
+  $('stateLabel').textContent = label;
+  $('posBig').textContent = '…';
+  $('queueSub').textContent = text;
+  $('etaSub').textContent = '';
+  $('joinBtn').hidden = true;
+  $('leaveBtn').hidden = true;
+}
+
+function renderLobby(role, info) {
+  const joinBtn = $('joinBtn'), leaveBtn = $('leaveBtn');
+  if (role === 'idle') {
+    $('stateLabel').textContent = wantQueue ? 'Встаём в очередь…' : 'Вы не в очереди';
+    $('posBig').textContent = '—';
+    $('queueSub').textContent = 'Нажмите «Встать в очередь», чтобы получить свой ход.';
+    $('etaSub').textContent = latest.active
+      ? `Сейчас играет другой участник · осталось ${fmt(info.turnLeft)}`
+      : (latest.captured ? 'Очередь свободна — можно играть сразу.' : 'Стример ещё не начал захват экрана.');
+    joinBtn.hidden = false; joinBtn.disabled = false;
+    leaveBtn.hidden = true;
+    return;
+  }
+  // waiting
+  const { pos, total, turnLeft } = info;
+  $('stateLabel').textContent = 'Ваша позиция в очереди';
+  $('posBig').textContent = '#' + pos;
+  $('queueSub').textContent = `из ${total} ожидающих` + (latest.active ? ' · сейчас играет другой участник' : (pos === 1 ? ' · следующий — вы!' : ''));
+  if (pos === 1 && !latest.active) {
+    $('etaSub').textContent = latest.captured ? 'Ваш ход начнётся с секунды на секунду…' : 'Ждём, пока стример запустит захват экрана…';
+  } else {
+    const wait = (latest.active ? turnLeft : 0) + (pos - 1) * (latest.turnMs || 0);
+    $('etaSub').textContent = wait > 1000 ? `Ожидание ≈ ${fmt(wait)} (оценка)` : 'Совсем скоро ваш ход!';
+  }
+  joinBtn.hidden = true;
+  leaveBtn.hidden = false;
+}
+
+/* =========================================================================
+   ТАЙМЕР ОТРИСОВКИ (таймеры хода/AFK, переходы ролей)
+   ========================================================================= */
+setInterval(() => { if (room && myPeerId) refresh(); }, 200);
+
+/* =========================================================================
+   ПРОЩАНИЕ: leave перед закрытием/обновлением вкладки
+   ========================================================================= */
+function sayBye() {
+  wantQueue = false;
+  try {
+    if (leaveAct && room) {
+      const t = hostId ? { target: hostId } : undefined;
+      leaveAct.send({}, t).catch(() => {});
+    }
+  } catch {}
+  try { room?.leave?.(); } catch {}
+}
+window.addEventListener('pagehide', sayBye);
+window.addEventListener('beforeunload', () => {
+  try {
+    if (leaveAct && room) {
+      const t = hostId ? { target: hostId } : undefined;
+      leaveAct.send({}, t).catch(() => {});
+    }
+  } catch {}
+});
+
+/* =========================================================================
+   СЕНСОРНЫЕ КНОПКИ: показ
+   ========================================================================= */
+function showTouch(on) { document.body.classList.toggle('show-touch', on); }
+$('touchToggle').addEventListener('click', () => {
+  const on = !document.body.classList.contains('show-touch');
+  showTouch(on);
+  localStorage.setItem('pq_touch', on ? '1' : '0');
+});
+(function initTouchVisibility() {
+  const saved = localStorage.getItem('pq_touch');
+  const coarse = matchMedia('(any-pointer: coarse)').matches;
+  showTouch(saved === null ? coarse : saved === '1');
+})();
+
+/* =========================================================================
+   СТАРТ: автоподключение к комнате из ссылки (или room-1 по умолчанию)
+   ========================================================================= */
+$('roomInput').value = ROOM;
+$('roomShow').textContent = ROOM;
+connect(ROOM);
+</script>
+</body>
+</html>
