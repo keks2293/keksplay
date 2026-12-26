@@ -90,6 +90,7 @@
   <span class="badge"><span id="netDot" class="dot"></span>Сигналинг: <b id="netLabel">…</b></span>
   <span class="badge"><span id="guardDot" class="dot"></span>Геймпад: <b id="guardText">подключение…</b></span>
   <span class="badge">Зрителей в комнате: <b id="peerCount">0</b></span>
+  <span class="badge" title="Качество видео текущего хода — каждый игрок выбирает его на своей странице">Качество: <b id="qualityLabel">Авто</b></span>
   <span class="badge" id="selfBadge" title="Ваш peerId">Хост: <b id="selfLabel">…</b></span>
 </header>
 
@@ -106,6 +107,8 @@
         Выберите окно игры (не вкладку браузера) и включите «Поделиться звуком».
         Для автозапуска без диалога запускайте Chrome с флагом
         <code>--auto-select-desktop-capture-source="Заголовок окна игры"</code>.
+        Качество видео (разрешение/FPS/битрейт) каждый игрок выбирает у себя — селектор «Качество»
+        в шапке его страницы; хост применяет режим к захвату и энкодеру автоматически.
       </div>
       <div style="margin-top: 10px" id="previewWrap">
         <video id="preview" muted playsinline autoplay></video>
@@ -264,6 +267,76 @@ let dirty = true;
 let lastStateSend = 0;
 let hbSeq = 0;
 
+/* ---------------- качество видео (заявки игроков, по схеме Moonlight) ----------------
+   Игрок выбирает качество на своей странице → action 'quality' → хост применяет:
+   • разрешение/FPS захвата — track.applyConstraints на живом треке (без перезахвата);
+   • потолок битрейта — RTCRtpSender.setParameters. Trystero не даёт доступа к своему
+     RTCPeerConnection, поэтому видео-sender'ы перехватываются патчем прототипа addTrack
+     (Trystero внутри зовёт стандартный new RTCPeerConnection(...).addTrack(track, stream)).
+   Режим хранится per-peer (qualityByPeer) и применяется на ходу соответствующего игрока. */
+const QUALITY_PRESETS = {
+  auto: { label: 'Авто',                w: 0,    h: 0,    fps: 120, bitrate: 0 },        // bitrate 0 = не ограничивать
+  eco:  { label: '🐢 720p30 · 2 Мбит',  w: 1280, h: 720,  fps: 30,  bitrate: 2000000 },
+  mid:  { label: '⚖️ 1080p60 · 8 Мбит', w: 1920, h: 1080, fps: 60,  bitrate: 8000000 },
+  max:  { label: '🚀 Родное · 15 Мбит', w: 0,    h: 0,    fps: 120, bitrate: 15000000 },
+};
+let qualityMode = 'auto';          // режим, применяемый сейчас (активному игроку)
+const qualityByPeer = new Map();   // peerId -> режим, выбранный игроком
+const videoSenders = new Set();    // видео-RTCRtpSender, перехваченные патчем
+const senderOwner = new WeakMap(); // sender -> его RTCPeerConnection
+
+try {
+  if (typeof RTCPeerConnection !== 'undefined') {
+    const origAddTrack = RTCPeerConnection.prototype.addTrack;
+    RTCPeerConnection.prototype.addTrack = function (track, ...rest) {
+      const sender = origAddTrack.apply(this, [track, ...rest]);
+      try {
+        if (track && track.kind === 'video' && sender) {
+          videoSenders.add(sender);
+          senderOwner.set(sender, this);
+          applyBitrate(sender);
+        }
+      } catch {}
+      return sender;
+    };
+    const origClose = RTCPeerConnection.prototype.close;
+    RTCPeerConnection.prototype.close = function (...args) {
+      try { for (const s of [...videoSenders]) if (senderOwner.get(s) === this) videoSenders.delete(s); } catch {}
+      return origClose.apply(this, args);
+    };
+  }
+} catch (e) { log('Патч RTCPeerConnection не наложен (битрейт останется на авто): ' + (e?.message || e), 'w'); }
+
+async function applyBitrate(sender) {
+  const q = QUALITY_PRESETS[qualityMode] || QUALITY_PRESETS.auto;
+  if (!q.bitrate) return; // «Авто» — потолок не ставим, битрейт адаптирует Chrome (GCC)
+  try {
+    const p = sender.getParameters();
+    if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+    for (const enc of p.encodings) enc.maxBitrate = q.bitrate;
+    p.degradationPreference = 'maintain-framerate'; // в играх важнее плавность, чем разрешение
+    await sender.setParameters(p);
+  } catch {}
+}
+
+async function applyQualityToTrack() {
+  const vt = stream?.getVideoTracks()[0];
+  if (!vt) return;
+  const q = QUALITY_PRESETS[qualityMode] || QUALITY_PRESETS.auto;
+  try {
+    // w/h = 0 — «родное» разрешение: завышенный ideal, Chrome ограничит его размером
+    // окна/экрана (этим же возвращаются родные пиксели после режимов 720p/1080p)
+    await vt.applyConstraints(q.w
+      ? { width: { ideal: q.w, max: q.w }, height: { ideal: q.h, max: q.h }, frameRate: { ideal: q.fps, max: q.fps } }
+      : { width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 120 } });
+  } catch (e) { log('applyConstraints (качество): ' + (e?.message || e), 'w'); }
+}
+
+function applyAllQuality() {
+  applyQualityToTrack();
+  for (const s of [...videoSenders]) applyBitrate(s);
+}
+
 /* ---------------- элементы ---------------- */
 $('roomLabel').textContent = ROOM;
 $('netLabel').textContent = NET === 'nostr' ? 'Nostr (trystero)' : 'MQTT (@trystero-p2p/mqtt)';
@@ -351,7 +424,7 @@ setInterval(() => { if (!activePeerId) sendToGuard(NEUTRAL); }, 200);
 /* =========================================================================
    КОМНАТА TRYSTERO
    ========================================================================= */
-let room = null, joinAct, leaveAct, inputAct, stateAct;
+let room = null, joinAct, leaveAct, inputAct, stateAct, qualityAct;
 
 async function importTrystero() {
   const urls = TRYSTERO_CDN[NET === 'nostr' ? 'nostr' : 'mqtt'];
@@ -392,6 +465,7 @@ async function init() {
   leaveAct = room.makeAction('leave');
   inputAct = room.makeAction('input');
   stateAct = room.makeAction('state');
+  qualityAct = room.makeAction('quality');
 
   room.onError(err => {
     log(`Ошибка комнаты: ${err.code || ''} ${err.message || err}`, 'e');
@@ -406,6 +480,7 @@ async function init() {
 
   room.onPeerLeave(({ peerId }) => {
     $('peerCount').textContent = Object.keys(room.getPeers()).length;
+    qualityByPeer.delete(peerId);
     const wasWaiting = queue.includes(peerId);
     if (wasWaiting) {
       queue = queue.filter(p => p !== peerId);
@@ -455,6 +530,22 @@ async function init() {
     const b = Array.isArray(data?.b) ? data.b.slice(0, 32).map(x => String(x).toUpperCase()) : [];
     const a = Array.isArray(data?.a) && data.a.length >= 6 ? data.a.slice(0, 6).map(Number) : [0, 0, 0, 0, 0, 0];
     sendToGuard({ t: 'in', b, a });
+  });
+
+  /* --- заявка игрока на качество видео (схема Moonlight: клиент просит — хост настраивает) --- */
+  qualityAct.onMessage((data, { peerId }) => {
+    const mode = String(data?.q || '');
+    if (!QUALITY_PRESETS[mode]) return;
+    if (qualityByPeer.get(peerId) === mode) return; // дубль (присылается и вместе с join) — не спамим
+    qualityByPeer.set(peerId, mode);
+    if (peerId === activePeerId) {
+      qualityMode = mode;
+      $('qualityLabel').textContent = QUALITY_PRESETS[mode].label;
+      applyAllQuality();
+      log(`▶ Игрок ${short(peerId)} сменил качество: ${QUALITY_PRESETS[mode].label}`, 'g');
+    } else {
+      log(`Игрок ${short(peerId)} применит качество на свой ход: ${QUALITY_PRESETS[mode].label}`);
+    }
   });
 
   const self = await room.getSelf();
@@ -513,10 +604,15 @@ async function pickNext() {
     const next = queue.shift();
     queueSince.delete(next);
     activePeerId = next;
+    // качество этого игрока: его прошлый выбор, иначе «Авто» (как без селектора)
+    const storedQ = qualityByPeer.get(next);
+    qualityMode = storedQ && QUALITY_PRESETS[storedQ] ? storedQ : 'auto';
+    $('qualityLabel').textContent = QUALITY_PRESETS[qualityMode].label;
+    applyQualityToTrack();
     const now = performance.now();
     lastInputAt = now;
     turnEndsAt = now + turnMs;
-    log(`▶ Ход игрока ${short(next)} (${Math.round(turnMs / 60000)} мин, в очереди ещё ${queue.length})`, 'g');
+    log(`▶ Ход игрока ${short(next)} (${Math.round(turnMs / 60000)} мин, в очереди ещё ${queue.length}, качество: ${QUALITY_PRESETS[qualityMode].label})`, 'g');
     dirty = true;
     updateUI();
     broadcastState();
@@ -597,6 +693,7 @@ async function applyStream(s) {
   const at = s.getAudioTracks()[0];
   if (vt) vt.contentHint = 'motion'; // приоритет плавности для игр
   stream = s;
+  applyQualityToTrack(); // новый трек — заново применяем текущий режим качества
   $('preview').srcObject = s;
   $('previewHint').style.display = 'none';
   $('captureInfo').textContent = `Видео: ${vt?.label || '—'} • Аудио: ${at?.label || 'нет (звук игры не захвачен)'}`;

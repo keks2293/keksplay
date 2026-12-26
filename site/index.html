@@ -53,6 +53,8 @@
   .grow { flex: 1; min-width: 0; }
   input[type=text] { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; width: 100%; }
   input:focus { outline: none; border-color: var(--accent); }
+  select { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; font: inherit; font-size: 12px; cursor: pointer; }
+  select:focus { outline: none; border-color: var(--accent); }
   .muted { color: var(--muted); } .small { font-size: 12px; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
   code, kbd { background: #0a0e14; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
@@ -118,6 +120,14 @@
   <span class="pill"><span id="connDot" class="dot"></span><span id="connText">не подключено</span></span>
   <span class="pill">Комната: <b id="roomShow">—</b></span>
   <span class="pill">Вы: <b id="meShow">—</b></span>
+  <label class="pill" title="Качество видео на вашем ходу — хост применит его к захвату и битрейту">Качество:
+    <select id="qualitySel">
+      <option value="auto">Авто</option>
+      <option value="eco">🐢 720p30 · до 2 Мбит</option>
+      <option value="mid">⚖️ 1080p60 · до 8 Мбит</option>
+      <option value="max">🚀 Родное · до 15 Мбит</option>
+    </select>
+  </label>
   <button id="touchToggle" class="ghost hdr-btn" title="Показать/скрыть экранные кнопки">Сенсорные кнопки</button>
   <button id="leaveRoomBtn" class="ghost danger hdr-btn" hidden title="Отключиться от комнаты и выйти из очереди">Выйти из комнаты</button>
 </header>
@@ -249,7 +259,7 @@ const fmt = ms => { ms = Math.max(0, ms); const s = Math.ceil(ms / 1000); return
 const conn = (kind, text) => { $('connDot').className = 'dot ' + (kind || ''); $('connText').textContent = text; };
 
 /* ---------------- состояние ---------------- */
-let room = null, joinAct = null, leaveAct = null, inputAct = null, stateAct = null;
+let room = null, joinAct = null, leaveAct = null, inputAct = null, stateAct = null, qualityAct = null;
 let myPeerId = null, hostId = null;
 let latest = null, latestAt = 0;        // последний state от хоста и момент получения
 let currentRole = 'offline';            // offline | idle | waiting | playing
@@ -305,6 +315,7 @@ async function connect(roomName) {
     leaveAct = room.makeAction('leave');
     inputAct = room.makeAction('input');
     stateAct = room.makeAction('state');
+    qualityAct = room.makeAction('quality');
 
     /* состояние очереди от хоста */
     stateAct.onMessage((p, { peerId }) => {
@@ -351,6 +362,7 @@ async function connect(roomName) {
     $('leaveRoomBtn').hidden = false;
     connecting = false;
     refresh();
+    sendQuality(); // сразу сообщаем хосту выбранное качество
   } catch (e) {
     console.error(e);
     room = null; connecting = false;
@@ -413,7 +425,7 @@ function leaveRoom() {
   detachVideo();
   if (document.fullscreenElement) { try { document.exitFullscreen?.().catch(() => {}); } catch {} }
   try { room.leave(); } catch {}
-  room = null; joinAct = leaveAct = inputAct = stateAct = null;
+  room = null; joinAct = leaveAct = inputAct = stateAct = qualityAct = null;
   myPeerId = null; hostId = null; latest = null; latestAt = 0;
   currentRole = 'left'; connecting = false; leftRoom = true;
   $('meShow').textContent = '—';
@@ -449,6 +461,7 @@ setInterval(() => {
   if (!room || !myPeerId || !wantQueue || playing) return;
   if (hostId && latest && Array.isArray(latest.q) && latest.q.includes(myPeerId)) {
     joinAct.send({}, { target: hostId }).catch(() => {});
+    sendQuality(); // хост мог перезапуститься — подтверждаем своё качество
   } else if (!hostId) {
     joinAct.send({}).catch(() => {});
   }
@@ -460,6 +473,10 @@ setInterval(() => {
 const video = $('video');
 video.addEventListener('playing', () => { $('soundBtn').hidden = true; });
 video.addEventListener('loadedmetadata', () => {
+  if (video.videoWidth) $('streamInfo').textContent = `${video.videoWidth}×${video.videoHeight}`;
+});
+// разрешение может меняться на лету (игрок сменил качество) — обновляем индикатор
+video.addEventListener('resize', () => {
   if (video.videoWidth) $('streamInfo').textContent = `${video.videoWidth}×${video.videoHeight}`;
 });
 $('soundBtn').addEventListener('click', () => {
@@ -500,6 +517,31 @@ function detachVideo() {
   $('videoWait').hidden = false;
   $('streamInfo').textContent = '';
 }
+
+/* =========================================================================
+   КАЧЕСТВО ВИДЕО (по схеме Moonlight: клиент просит — хост настраивает)
+   Режим сохраняется в localStorage и отправляется хосту action-сообщением:
+   при смене селектора, после подключения и вместе с авто-повтором join.
+   Хост применяет его к захвату (разрешение/FPS) и энкодеру (макс. битрейт).
+   ========================================================================= */
+const QUALITY_PRESETS = {
+  auto: 'Авто',
+  eco:  '🐢 720p30 · до 2 Мбит',
+  mid:  '⚖️ 1080p60 · до 8 Мбит',
+  max:  '🚀 Родное · до 15 Мбит',
+};
+let qualityMode = localStorage.getItem('pq_quality') || 'auto';
+if (!QUALITY_PRESETS[qualityMode]) qualityMode = 'auto';
+$('qualitySel').value = qualityMode;
+function sendQuality() {
+  if (!room || !qualityAct) return;
+  try { qualityAct.send({ q: qualityMode }, hostId ? { target: hostId } : undefined).catch(() => {}); } catch {}
+}
+$('qualitySel').addEventListener('change', () => {
+  qualityMode = QUALITY_PRESETS[$('qualitySel').value] ? $('qualitySel').value : 'auto';
+  localStorage.setItem('pq_quality', qualityMode);
+  sendQuality();
+});
 
 /* =========================================================================
    ВВОД: клавиатура + физический геймпад + сенсорные кнопки
