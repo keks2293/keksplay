@@ -202,6 +202,27 @@ const APP_ID = qs.get('app') || DEFAULT_APP_ID;
 const NET = (qs.get('net') || 'mqtt').toLowerCase(); // 'mqtt' | 'nostr'
 const PW = qs.get('pw') || '';
 
+/* Публичные MQTT-брокеры Trystero (сигналинг), доступные из РФ.
+   Мёртвые public.cloud.shiftr.io и test.mosquitto.org удалены.
+   Своего брокера можно указать через ?broker=wss://host:port/mqtt[,wss://…] —
+   ссылка для игроков ниже автоматически подхватит этот параметр. */
+const DEFAULT_BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+const CUSTOM_BROKERS = (qs.get('broker') || '').split(',').map(s => s.trim()).filter(u => /^wss:\/\/\S+$/.test(u));
+
+/* CDN-цепочка для импорта Trystero: esm.sh (пин версии) → esm.run → jsdelivr */
+const TRYSTERO_CDN = {
+  mqtt: [
+    'https://esm.sh/@trystero-p2p/mqtt@0.27.0',
+    'https://esm.run/@trystero-p2p/mqtt',
+    'https://cdn.jsdelivr.net/npm/@trystero-p2p/mqtt@0.27.0/+esm',
+  ],
+  nostr: [
+    'https://esm.sh/trystero@0.27.0',
+    'https://esm.run/trystero',
+    'https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm',
+  ],
+};
+
 const GUARD_URL = 'ws://127.0.0.1:9000';
 const MAX_QUEUE = 100;
 const NEUTRAL = { t: 'in', b: [], a: [0, 0, 0, 0, 0, 0] };
@@ -283,6 +304,7 @@ function buildPlayerLink() {
   if (!/[?&]$/.test(base) && !base.includes('?')) base += '?';
   const p = new URLSearchParams({ room: ROOM, app: APP_ID, net: NET });
   if (PW) p.set('pw', PW);
+  if (CUSTOM_BROKERS.length) p.set('broker', CUSTOM_BROKERS.join(','));
   return base + p.toString();
 }
 function updatePlayerLink() { $('playerLink').value = buildPlayerLink(); }
@@ -331,14 +353,13 @@ setInterval(() => { if (!activePeerId) sendToGuard(NEUTRAL); }, 200);
 let room = null, joinAct, leaveAct, inputAct, stateAct;
 
 async function importTrystero() {
-  const primary = NET === 'nostr'
-    ? 'https://esm.run/trystero'
-    : 'https://esm.run/@trystero-p2p/mqtt';
-  const fallback = NET === 'nostr'
-    ? 'https://esm.sh/trystero@0.27.0'
-    : 'https://esm.sh/@trystero-p2p/mqtt@0.27.0';
-  try { return await import(primary); }
-  catch (e) { log(`CDN ${primary} недоступен (${e.message}), пробую esm.sh…`, 'w'); return await import(fallback); }
+  const urls = TRYSTERO_CDN[NET === 'nostr' ? 'nostr' : 'mqtt'];
+  let lastErr = null;
+  for (const u of urls) {
+    try { return await import(u); }
+    catch (e) { log(`CDN ${u} недоступен (${e.message}), пробую следующий…`, 'w'); lastErr = e; }
+  }
+  throw lastErr || new Error('все CDN недоступны');
 }
 
 async function init() {
@@ -358,6 +379,7 @@ async function init() {
         // { urls: 'turn:turn.example.com:3478', username: '...', credential: '...' },
       ],
     },
+    relayConfig: { urls: CUSTOM_BROKERS.length ? CUSTOM_BROKERS : DEFAULT_BROKERS },
   };
   if (PW) cfg.password = PW;
 
