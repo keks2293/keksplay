@@ -42,6 +42,9 @@
   button:disabled { opacity: .45; cursor: not-allowed; }
   button.primary { background: linear-gradient(180deg, #3b82f6, #2563eb); border-color: #3b82f6; color: #fff; font-weight: 650; }
   button.ghost { background: transparent; }
+  button.danger { border-color: rgba(239,68,68,.55); color: #fca5a5; }
+  button.danger:hover:not(:disabled) { background: rgba(239,68,68,.15); }
+  .hdr-btn { padding: 4px 10px; font-size: 12px; }
   .big-btn { font-size: 18px; padding: 14px 28px; border-radius: 12px; }
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .row.center { justify-content: center; }
@@ -111,7 +114,8 @@
   <span class="pill"><span id="connDot" class="dot"></span><span id="connText">не подключено</span></span>
   <span class="pill">Комната: <b id="roomShow">—</b></span>
   <span class="pill">Вы: <b id="meShow">—</b></span>
-  <button id="touchToggle" class="ghost" style="padding:4px 10px;font-size:12px" title="Показать/скрыть экранные кнопки">Сенсорные кнопки</button>
+  <button id="touchToggle" class="ghost hdr-btn" title="Показать/скрыть экранные кнопки">Сенсорные кнопки</button>
+  <button id="leaveRoomBtn" class="ghost danger hdr-btn" hidden title="Отключиться от комнаты и выйти из очереди">Выйти из комнаты</button>
 </header>
 
 <main>
@@ -135,6 +139,7 @@
       <div class="row center">
         <button id="joinBtn" class="primary big-btn">Встать в очередь</button>
         <button id="leaveBtn" class="ghost" hidden>Выйти из очереди</button>
+        <button id="rejoinBtn" class="primary big-btn" hidden>Вернуться в комнату</button>
       </div>
     </div>
   </section>
@@ -222,6 +227,7 @@ let myPeerId = null, hostId = null;
 let latest = null, latestAt = 0;        // последний state от хоста и момент получения
 let currentRole = 'offline';            // offline | idle | waiting | playing
 let wantQueue = false, joinAt = 0;      // хотим ли в очереди (для авто-повтора join)
+let leftRoom = false;                   // игрок сам вышел из комнаты
 let playing = false;
 let pendingStream = null, videoStream = null, sendTimer = null;
 let connecting = false;
@@ -308,6 +314,9 @@ async function connect(roomName) {
     document.title = `Очередь · ${ROOM}`;
     $('joinCard').classList.add('hidden');
     $('queueCard').classList.remove('hidden');
+    leftRoom = false;
+    $('rejoinBtn').hidden = true;
+    $('leaveRoomBtn').hidden = false;
     connecting = false;
     refresh();
   } catch (e) {
@@ -352,6 +361,55 @@ $('leaveBtn').addEventListener('click', () => {
   send.catch(() => {});
   if (latest && Array.isArray(latest.q)) latest.q = latest.q.filter(p => p !== myPeerId);
   refresh();
+});
+
+/* полный выход из комнаты: leave хосту + отключение от сигналинга/WebRTC */
+function leaveRoom() {
+  if (!room) { renderLeft(); return; }
+  const wasInQueue = wantQueue || playing || currentRole === 'waiting' || currentRole === 'playing';
+  wantQueue = false;
+  if (wasInQueue) {
+    try {
+      if (leaveAct) {
+        const t = hostId ? { target: hostId } : undefined;
+        leaveAct.send({}, t).catch(() => {});
+      }
+    } catch {}
+  }
+  if (playing) endPlay();
+  stopInput();
+  detachVideo();
+  if (document.fullscreenElement) { try { document.exitFullscreen?.().catch(() => {}); } catch {} }
+  try { room.leave(); } catch {}
+  room = null; joinAct = leaveAct = inputAct = stateAct = null;
+  myPeerId = null; hostId = null; latest = null; latestAt = 0;
+  currentRole = 'left'; connecting = false; leftRoom = true;
+  $('meShow').textContent = '—';
+  renderLeft();
+}
+
+function renderLeft() {
+  $('stageCard').classList.add('hidden');
+  $('queueCard').classList.remove('hidden');
+  $('joinCard').classList.add('hidden');
+  $('stateLabel').textContent = 'Вы вышли из комнаты';
+  $('posBig').textContent = '—';
+  $('queueSub').textContent = 'Вы отключились от комнаты и удалены из очереди.';
+  $('etaSub').textContent = '';
+  $('joinBtn').hidden = true;
+  $('leaveBtn').hidden = true;
+  $('rejoinBtn').hidden = false;
+  $('leaveRoomBtn').hidden = true;
+  conn('', 'не подключено');
+}
+
+$('leaveRoomBtn').addEventListener('click', leaveRoom);
+$('rejoinBtn').addEventListener('click', () => {
+  if (room || connecting) return;
+  leftRoom = false;
+  $('rejoinBtn').hidden = true;
+  conn('warn', 'подключение…');
+  connect(ROOM);
 });
 
 /* Авто-повтор join, пока мы в очереди (страховка от потери пакета/перезапуска хоста) */
@@ -587,7 +645,9 @@ function stopInput() {
 function refresh() {
   const now = performance.now();
 
+  if (leftRoom) { renderLeft(); return; }
   if (!room || !myPeerId) { renderOffline('Подключение…', ''); return; }
+  $('leaveRoomBtn').hidden = false;
 
   if (!latest || !hostId) {
     if (playing) endPlay();
@@ -636,6 +696,7 @@ function renderOffline(label, text) {
   $('etaSub').textContent = '';
   $('joinBtn').hidden = true;
   $('leaveBtn').hidden = true;
+  $('rejoinBtn').hidden = true;
 }
 
 function renderLobby(role, info) {
@@ -675,6 +736,7 @@ setInterval(() => { if (room && myPeerId) refresh(); }, 200);
    ПРОЩАНИЕ: leave перед закрытием/обновлением вкладки
    ========================================================================= */
 function sayBye() {
+  if (leftRoom || !room) return;
   wantQueue = false;
   try {
     if (leaveAct && room) {
@@ -687,7 +749,7 @@ function sayBye() {
 window.addEventListener('pagehide', sayBye);
 window.addEventListener('beforeunload', () => {
   try {
-    if (leaveAct && room) {
+    if (!leftRoom && leaveAct && room) {
       const t = hostId ? { target: hostId } : undefined;
       leaveAct.send({}, t).catch(() => {});
     }
