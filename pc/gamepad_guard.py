@@ -12,6 +12,13 @@ gamepad_guard.py — мост «браузер (WebRTC) -> виртуальны�
          (START / MENU / GUIDE игнорируются всегда, чтобы игру нельзя было закрыть/свернуть)
      a — оси: lx,ly,rx,ry в [-1..1]; lt,rt в [0..1]
   {"t":"ping"} — проверка связи (ответ: {"t":"pong"})
+  {"t":"recapture","mode":"window"|"screen","title":"..."}
+     — перезапуск Chrome на игровом ПК с выбранным источником захвата
+       (окно игры <-> весь экран). title — заголовок окна для mode=window
+       (если не задан, берётся --game-title; для screen — --screen-title).
+       Ответы: {"t":"recapture-done","mode":...} / {"t":"recapture-error","msg":...}
+  При подключении host.html guard присылает: {"t":"info","capMode":null|"window"|"screen"}
+     — последний режим захвата (после recapture; null — ещё не переключали).
 
 Защита:
   * ввод применяется только когда окно игры на переднем плане (--no-focus отключает проверку);
@@ -238,10 +245,17 @@ class GameTarget:
 # Сервер: WebSocket -> VirtualPad
 # ----------------------------------------------------------------------------
 class GuardServer:
-    def __init__(self, pad: VirtualPad, target: GameTarget, port: int) -> None:
+    def __init__(self, pad: VirtualPad, target: GameTarget, port: int,
+                 chrome_path: str | None = None, screen_title: str = "Screen 1",
+                 game_title: str | None = None) -> None:
         self.pad = pad
         self.target = target
         self.port = port
+        self.chrome_path = chrome_path
+        self.screen_title = screen_title
+        self.game_title = game_title
+        self.cap_mode: str | None = None   # последний режим захвата после recapture
+        self.recapturing = False
         self.active_ws = None
         self.pending_buttons: set[str] = set()
         self.pending_axes: tuple[float, ...] = NEUTRAL_AXES
@@ -250,7 +264,13 @@ class GuardServer:
         self.warned_blocked = False
 
     # --- входящие сообщения ------------------------------------------------
-    def _handle(self, raw: str | bytes) -> None:
+    async def _send(self, ws, obj: dict) -> None:
+        try:
+            await ws.send(json.dumps(obj))
+        except Exception:
+            pass
+
+    async def _handle(self, raw: str | bytes, ws=None) -> None:
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8", "replace")
         try:
@@ -261,6 +281,13 @@ class GuardServer:
             return
         t = msg.get("t")
         if t == "ping":
+            return
+        if t == "recapture":
+            if self.recapturing:
+                await self._send(ws, {"t": "recapture-error", "msg": "перезапуск Chrome уже идёт"})
+                return
+            self.recapturing = True
+            asyncio.create_task(self._recapture_bg(msg, ws))
             return
         if t != "in":
             return
@@ -292,6 +319,7 @@ class GuardServer:
         self.active_ws = ws
         self.last_msg = 0.0
         log.info("host.html подключился (%s)", getattr(ws, "remote_address", "?"))
+        await self._send(ws, {"t": "info", "capMode": self.cap_mode})
 
         if old is not None and old is not ws:
             try:
@@ -302,7 +330,7 @@ class GuardServer:
         try:
             async for raw in ws:
                 if self.active_ws is ws:
-                    self._handle(raw)
+                    await self._handle(raw, ws)
         except ConnectionClosed:
             pass
         except Exception as exc:  # noqa: BLE001
@@ -317,6 +345,84 @@ class GuardServer:
                 self.pad.neutral()
                 self.last_state_ok = False
                 log.info("host.html отключился — геймпад сброшен в нейтраль")
+
+    # --- перезапуск Chrome с другим источником захвата ----------------------
+    def _find_host_chrome(self):
+        """Ищет браузерный процесс Chrome с host.html в командной строке."""
+        try:
+            for p in psutil.process_iter(["pid", "name", "cmdline"]):
+                try:
+                    name = (p.info.get("name") or "").lower()
+                    cmd = p.info.get("cmdline") or []
+                    if "chrome" in name and any("host.html" in str(c) for c in cmd):
+                        return p
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return None
+
+    async def _recapture_bg(self, msg: dict, ws) -> None:
+        try:
+            await self._recapture(msg, ws)
+        finally:
+            self.recapturing = False
+
+    async def _recapture(self, msg: dict, ws) -> None:
+        mode = str(msg.get("mode") or "").lower()
+        if mode not in ("window", "screen"):
+            await self._send(ws, {"t": "recapture-error", "msg": "mode должен быть window или screen"})
+            return
+        title = str(msg.get("title") or "").strip()
+        if mode == "screen":
+            title = self.screen_title
+        elif not title:
+            title = self.game_title or ""
+        if not title:
+            await self._send(ws, {"t": "recapture-error", "msg": "нет заголовка окна (задайте --game-title или title в команде)"})
+            return
+
+        proc = self._find_host_chrome()
+        if proc is None:
+            await self._send(ws, {"t": "recapture-error", "msg": "не найден процесс Chrome с host.html"})
+            return
+        try:
+            cmdline = proc.cmdline()
+        except Exception as exc:
+            await self._send(ws, {"t": "recapture-error", "msg": f"не удалось прочитать командную строку: {exc}"})
+            return
+        if not cmdline:
+            await self._send(ws, {"t": "recapture-error", "msg": "пустая командная строка Chrome"})
+            return
+
+        exe = self.chrome_path or cmdline[0]
+        flag = "--auto-select-desktop-capture-source"
+        new_args: list[str] = []
+        replaced = False
+        for a in cmdline[1:]:
+            if a.startswith(flag + "="):
+                new_args.append(f"{flag}={title}")
+                replaced = True
+            else:
+                new_args.append(a)
+        if not replaced:
+            new_args = [f"{flag}={title}", *cmdline[1:]]
+
+        self.cap_mode = mode
+        log.info("recapture: режим=%s, источник=%r — перезапускаю Chrome (PID %s)", mode, title, proc.pid)
+        await self._send(ws, {"t": "recapture-done", "mode": mode})
+        await asyncio.sleep(0.2)  # даём host.html получить ответ до смерти Chrome
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+        await asyncio.sleep(1.0)  # ждём освобождения блокировки профиля
+        try:
+            subprocess.Popen([exe, *new_args], close_fds=True)
+            log.info("recapture: Chrome перезапущен с источником %r", title)
+        except Exception as exc:
+            log.error("recapture: не удалось запустить Chrome: %s", exc)
 
     # --- цикл применения ввода (60 Гц) -------------------------------------
     async def apply_loop(self) -> None:
@@ -400,6 +506,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--restart-exe", default=None, help="путь к exe игры для перезапуска Watchdog'ом")
     p.add_argument("--restart-arg", action="append", default=[], help="аргумент для перезапуска (можно повторять)")
     p.add_argument("--restart-delay", type=float, default=5.0, help="пауза между перезапусками, сек (по умолчанию 5)")
+    p.add_argument("--chrome-path", default=None, help="путь к chrome.exe для перезапуска при смене источника захвата (по умолчанию берётся из командной строки найденного процесса)")
+    p.add_argument("--screen-title", default="Screen 1", help="заголовок источника «весь экран» для режима recapture=screen (по умолчанию Screen 1; сверьтесь с диалогом захвата Chrome)")
     p.add_argument("--list-windows", action="store_true", help="показать видимые окна (PID, процесс, заголовок) и выйти")
     return p
 
@@ -436,7 +544,9 @@ async def run(args: argparse.Namespace) -> None:
         log.error("%s", exc)
         return
 
-    server = GuardServer(pad, target, args.port)
+    server = GuardServer(pad, target, args.port,
+                         chrome_path=args.chrome_path, screen_title=args.screen_title,
+                         game_title=args.game_title)
 
     log.info("Запуск: ws://127.0.0.1:%d", args.port)
     log.info("Фильтр ввода: процесс≈%r, заголовок≈%r, требовать фокус=%s",
@@ -446,6 +556,8 @@ async def run(args: argparse.Namespace) -> None:
     if args.restart_exe:
         log.info("Watchdog: перезапуск %s (задержка %.0f с)", args.restart_exe, args.restart_delay)
     log.info("START/MENU/GUIDE заблокированы. Обрыв связи/потеря фокуса/тишина >300 мс -> нейтраль.")
+    log.info("Смена источника захвата (recapture): экран=%r, chrome=%s",
+             args.screen_title, args.chrome_path or "авто (из командной строки процесса)")
 
     tasks = [
         asyncio.create_task(server.apply_loop()),

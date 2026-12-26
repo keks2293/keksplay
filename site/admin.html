@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Админка · keksplay</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml" sizes="any">
+<meta name="theme-color" content="#0d1117">
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2430; --line: #2b3441;
+    --text: #e6edf3; --muted: #8b949e; --accent: #3b82f6; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: radial-gradient(1200px 600px at 50% -10%, #1c1430 0%, var(--bg) 60%) no-repeat, var(--bg);
+    color: var(--text); font: 15px/1.5 system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+    min-height: 100vh; display: flex; flex-direction: column;
+  }
+  [hidden] { display: none !important; }
+  header {
+    display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center;
+    padding: 12px 14px; border-bottom: 1px solid var(--line); background: rgba(13,17,23,.75); backdrop-filter: blur(8px);
+  }
+  .brand { font-weight: 700; margin-right: auto; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line); font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .pill b { color: var(--text); font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.err { background: var(--err); }
+  main { width: 100%; max-width: 640px; margin: 0 auto; padding: 16px 14px 40px; display: flex; flex-direction: column; gap: 14px; flex: 1; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 16px; font: inherit; cursor: pointer; touch-action: manipulation; transition: filter .12s, transform .05s;
+  }
+  button:hover:not(:disabled) { filter: brightness(1.15); }
+  button:active:not(:disabled) { transform: scale(.98); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: linear-gradient(180deg, #3b82f6, #2563eb); border-color: #3b82f6; color: #fff; font-weight: 650; }
+  button.ghost { background: transparent; }
+  input[type=text], input[type=password] { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; width: 100%; }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; width: 100%; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 0; }
+  .muted { color: var(--muted); } .small { font-size: 12px; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  code { background: #0a0e14; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
+  .status-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; font-size: 14px; margin: 0; }
+  .status-list dt { color: var(--muted); } .status-list dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .ok-text { color: #86efac; } .warn-text { color: #fbbf24; } .err-text { color: #f87171; }
+  .btn-switch { font-size: 16px; padding: 14px 18px; flex: 1; min-width: 200px; }
+  #logBox { font: 12px/1.5 ui-monospace, Consolas, monospace; max-height: 180px; overflow: auto; background: #0a0e14; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #logBox .w { color: #fbbf24; } #logBox .e { color: #f87171; } #logBox .g { color: #4ade80; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">🛡 Админка · keksplay</div>
+  <span class="pill"><span id="connDot" class="dot"></span><span id="connText">не подключено</span></span>
+  <span class="pill">Комната: <b id="roomShow">—</b></span>
+</header>
+
+<main>
+  <!-- подключение -->
+  <section id="connCard" class="card">
+    <h2>Подключение к комнате</h2>
+    <div class="row">
+      <input id="roomInput" class="grow" type="text" placeholder="Код комнаты" autocomplete="off" spellcheck="false">
+      <button id="connectBtn" class="primary">Подключиться</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label class="small muted grow">App ID
+        <input id="appInput" type="text" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="small muted" style="width:130px">Сигналинг
+        <select id="netInput"><option value="mqtt">mqtt</option><option value="nostr">nostr</option></select>
+      </label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input id="pwInput" class="grow" type="text" placeholder="Пароль комнаты (pw), если задан" autocomplete="off">
+    </div>
+    <div class="hint">Обычно всё уже подставлено из ссылки модератора. <code>room</code>/<code>app</code>/<code>net</code>/<code>pw</code> должны совпадать с хостом.</div>
+  </section>
+
+  <!-- вход как админ -->
+  <section id="authCard" class="card" hidden>
+    <h2>Вход администратора</h2>
+    <div class="row">
+      <input id="adminPwInput" class="grow" type="password" placeholder="Пароль админа (задан в настройках host.html)" autocomplete="off">
+      <button id="authBtn" class="primary" disabled>Войти</button>
+    </div>
+    <div id="authStatus" class="hint"></div>
+    <div class="hint">Пароль проверяет хост (не страница). При пустом пароле на хосте админка выключена. Неверные попытки троттлятся.</div>
+  </section>
+
+  <!-- статус хоста -->
+  <section id="statusCard" class="card" hidden>
+    <h2>Состояние хоста</h2>
+    <dl class="status-list">
+      <dt>Хост</dt><dd id="stHost">—</dd>
+      <dt>Захват</dt><dd id="stCaptured">—</dd>
+      <dt>Источник</dt><dd id="stMode">—</dd>
+      <dt>Очередь</dt><dd id="stQueue">—</dd>
+      <dt>Сейчас играет</dt><dd id="stActive">—</dd>
+      <dt>В комнате</dt><dd id="stPeers">—</dd>
+    </dl>
+  </section>
+
+  <!-- управление захватом -->
+  <section id="ctrlCard" class="card" hidden>
+    <h2>Переключение захвата</h2>
+    <div class="row">
+      <button id="btnScreen" class="btn-switch" disabled>🖥 Весь экран</button>
+      <button id="btnWindow" class="btn-switch" disabled>🪟 Окно игры</button>
+    </div>
+    <div id="cmdResult" class="hint"></div>
+    <div class="hint">Переключение перезапускает Chrome на игровом ПК с выбранным источником захвата (нужен запущенный <code>gamepad_guard.py</code>). На несколько секунд прерывается стрим, очередь очищается — игроки переподключатся и встанут в очередь заново. Активный ход при этом теряется. Для «окна игры» нужен заголовок окна: он запоминается хостом при захвате либо берётся из <code>--game-title</code> гварда; для «всего экрана» — <code>--screen-title</code> гварда (по умолчанию <code>Screen 1</code>).</div>
+  </section>
+
+  <!-- журнал -->
+  <section class="card">
+    <h2>Журнал</h2>
+    <div id="logBox"></div>
+  </section>
+</main>
+
+<script type="module">
+/* =========================================================================
+   Админка модератора: вход по паролю (проверяет хост) + удалённое
+   переключение источника захвата хоста (окно игры <-> весь экран).
+   URL-параметры: ?room=…&app=…&net=mqtt|nostr&pw=…&broker=wss://…
+   ========================================================================= */
+const qs = new URLSearchParams(location.search);
+const DEFAULT_APP_ID = 'p2p-game-queue/demo-v1'; // ДОЛЖЕН совпадать с host.html и index.html
+const ROOM = (qs.get('room') || 'room-1').trim();
+const APP_ID = qs.get('app') || DEFAULT_APP_ID;
+const NET = (qs.get('net') || 'mqtt').toLowerCase();
+const PW = qs.get('pw') || '';
+const DEFAULT_BROKERS = ['wss://broker.hivemq.com:8884/mqtt'];
+const CUSTOM_BROKERS = (qs.get('broker') || '').split(',').map(s => s.trim()).filter(u => /^wss:\/\/\S+$/.test(u));
+
+const TRYSTERO_CDN = {
+  mqtt: [
+    'https://esm.sh/@trystero-p2p/mqtt@0.27.0',
+    'https://esm.run/@trystero-p2p/mqtt',
+    'https://cdn.jsdelivr.net/npm/@trystero-p2p/mqtt@0.27.0/+esm',
+  ],
+  nostr: [
+    'https://esm.sh/trystero@0.27.0',
+    'https://esm.run/trystero',
+    'https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm',
+  ],
+};
+
+const $ = id => document.getElementById(id);
+const short = id => (id ? String(id).slice(0, 6) : '—');
+const conn = (kind, text) => { $('connDot').className = 'dot ' + (kind || ''); $('connText').textContent = text; };
+
+function log(msg, cls = '') {
+  const box = $('logBox');
+  const t = new Date();
+  const ts = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`;
+  const line = document.createElement('div');
+  line.innerHTML = `<span class="muted small">[${ts}]</span> <span class="${cls}"></span>`;
+  line.lastElementChild.textContent = msg;
+  box.appendChild(line);
+  while (box.childElementCount > 200) box.removeChild(box.firstElementChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+/* ---------------- состояние ---------------- */
+let room = null, adminAct = null, stateAct = null;
+let myPeerId = null, hostId = null;
+let latest = null;
+let isAdmin = false;
+let connecting = false;
+
+/* ---------------- форма: предзаполнение из URL ---------------- */
+$('roomInput').value = ROOM;
+$('appInput').value = APP_ID;
+$('netInput').value = NET === 'nostr' ? 'nostr' : 'mqtt';
+$('pwInput').value = PW;
+$('roomShow').textContent = ROOM;
+
+async function importTrystero() {
+  const urls = TRYSTERO_CDN[NET === 'nostr' ? 'nostr' : 'mqtt'];
+  let lastErr = null;
+  for (const u of urls) {
+    try { return await import(u); }
+    catch (e) { console.warn('CDN failed:', u, e); lastErr = e; }
+  }
+  throw lastErr || new Error('все CDN недоступны');
+}
+
+function setControlsEnabled(on) {
+  $('btnScreen').disabled = !(on && latest?.captured !== false);
+  $('btnWindow').disabled = !(on && latest?.captured !== false);
+}
+
+async function connect() {
+  if (connecting || room) return;
+  connecting = true;
+  $('connectBtn').disabled = true;
+  conn('warn', 'подключение…');
+  try {
+    const mod = await importTrystero();
+    const roomName = String($('roomInput').value || '').trim();
+    const appId = String($('appInput').value || '').trim() || DEFAULT_APP_ID;
+    const net = $('netInput').value === 'nostr' ? 'nostr' : 'mqtt';
+    const pw = String($('pwInput').value || '').trim();
+
+    const cfg = {
+      appId,
+      rtcConfig: {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun.cloudflare.com:3478' },
+          { urls: 'stun:stun.yandex.ru:3478' },
+        ],
+      },
+      relayConfig: { urls: CUSTOM_BROKERS.length ? CUSTOM_BROKERS : DEFAULT_BROKERS },
+    };
+    if (pw) cfg.password = pw;
+
+    room = await mod.joinRoom(cfg, roomName);
+    $('roomShow').textContent = roomName;
+
+    adminAct = room.makeAction('admin');
+    stateAct = room.makeAction('state');
+
+    /* состояния хоста (очередь/захват/режим) — для панели статуса */
+    stateAct.onMessage((p, { peerId }) => {
+      if (!p || typeof p !== 'object') return;
+      if (peerId !== hostId) {
+        // принимаем state только от «настоящего» хоста
+        if (hostId && room.getPeers()[hostId]) return;
+        hostId = peerId;
+        latest = null;
+        log(`хост в сети: ${short(peerId)}`, 'g');
+      }
+      latest = p;
+      renderStatus();
+      setControlsEnabled(isAdmin);
+    });
+
+    /* ответы хоста на auth/mode */
+    adminAct.onMessage((data, { peerId }) => {
+      if (hostId && peerId !== hostId) return;
+      if (!hostId) hostId = peerId;
+      const t = String(data?.t || '');
+      if (t === 'auth') {
+        stopAuthRetry();
+        if (data.ok) {
+          isAdmin = true;
+          $('authStatus').innerHTML = '<span class="ok-text">✓ Вы вошли как администратор</span>';
+          $('ctrlCard').hidden = false;
+          setControlsEnabled(true);
+          log('авторизация успешна', 'g');
+        } else {
+          isAdmin = false;
+          $('authStatus').innerHTML = `<span class="err-text">✗ ${String(data.reason || 'отказ')}</span>`;
+          $('ctrlCard').hidden = true;
+          log('авторизация: ' + (data.reason || 'отказ'), 'e');
+        }
+      } else if (t === 'mode') {
+        stopModeRetry();
+        const what = data.mode === 'screen' ? 'весь экран' : 'окно игры';
+        if (data.ok) {
+          $('cmdResult').innerHTML = `<span class="warn-text">⏳ Перезахват выполняется (${what}) — хост сейчас перезапустит Chrome, подождите…</span>`;
+          log(`команда отправлена: ${what}`, 'w');
+        } else {
+          $('cmdResult').innerHTML = `<span class="err-text">✗ ${String(data.reason || 'отказ')}</span>`;
+          log(`команда отклонена: ${data.reason || ''}`, 'e');
+        }
+      }
+    });
+
+    room.onPeerLeave(({ peerId }) => {
+      if (peerId === hostId) {
+        hostId = null; latest = null;
+        conn('err', 'хост не в сети');
+        renderStatus();
+        setControlsEnabled(false);
+        log('хост отключился', 'w');
+      }
+    });
+
+    room.onError(err => {
+      console.warn('room error', err);
+      if (err?.code === 'relay-failed') conn('err', 'нет связи с сигналингом');
+    });
+
+    const self = await room.getSelf();
+    myPeerId = self.peerId;
+    connecting = false;
+    conn('ok', 'в комнате, ждём хост…');
+    $('connCard').hidden = true;
+    $('authCard').hidden = false;
+    $('authBtn').disabled = false;
+    $('statusCard').hidden = false;
+    log('подключено к комнате ' + roomName, 'g');
+    log(adminPwHint());
+  } catch (e) {
+    console.error(e);
+    room = null; connecting = false;
+    $('connectBtn').disabled = false;
+    conn('err', 'ошибка подключения');
+    log('не удалось подключиться: ' + (e?.message || e), 'e');
+  }
+}
+
+function adminPwHint() {
+  return 'Введите пароль админа и нажмите «Войти». Пароль проверяет хост.';
+}
+
+$('connectBtn').addEventListener('click', connect);
+$('roomInput').addEventListener('keydown', e => { if (e.key === 'Enter') connect(); });
+
+/* ---------------- авторизация ---------------- */
+/* канал данных может быть ещё не готов сразу после входа в комнату —
+   trystero молча отбрасывает ранние сообщения, поэтому шлём с повторами,
+   пока хост не ответит (как join-повтор на странице игрока) */
+let authTimer = null, authTries = 0;
+function sendAuth() {
+  if (!room || !adminAct) return;
+  const pw = $('adminPwInput').value;
+  if (!pw) { $('authStatus').innerHTML = '<span class="err-text">Введите пароль</span>'; return; }
+  $('authStatus').textContent = 'проверяем на хосте…';
+  if (authTimer) { clearTimeout(authTimer); authTimer = null; }
+  authTries = 0;
+  const attempt = () => {
+    authTries += 1;
+    if (!room || !adminAct) return;
+    if (authTries > 6) {
+      $('authStatus').innerHTML = '<span class="err-text">✗ хост не ответил — нажмите «Войти» ещё раз</span>';
+      return;
+    }
+    try {
+      const p = adminAct.send({ t: 'auth', pw }, hostId ? { target: hostId } : undefined);
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch {}
+    authTimer = setTimeout(attempt, 1500);
+  };
+  attempt();
+}
+function stopAuthRetry() { if (authTimer) { clearTimeout(authTimer); authTimer = null; } }
+$('authBtn').addEventListener('click', sendAuth);
+$('adminPwInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendAuth(); });
+
+/* ---------------- команды переключения захвата ---------------- */
+let modeTimer = null, modeTries = 0, modePayload = null;
+function sendMode(mode) {
+  if (!room || !adminAct || !isAdmin) return;
+  if (!hostId) { $('cmdResult').innerHTML = '<span class="err-text">✗ хост не в сети</span>'; return; }
+  $('cmdResult').textContent = 'отправляем команду хосту…';
+  if (modeTimer) { clearTimeout(modeTimer); modeTimer = null; }
+  modePayload = { t: 'mode', mode };
+  modeTries = 0;
+  const attempt = () => {
+    modeTries += 1;
+    if (!room || !adminAct || !modePayload) return;
+    if (modeTries > 4) {
+      $('cmdResult').innerHTML = '<span class="err-text">✗ хост не ответил на команду — попробуйте ещё раз</span>';
+      modePayload = null;
+      return;
+    }
+    try {
+      const p = adminAct.send(modePayload, hostId ? { target: hostId } : undefined);
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch {}
+    modeTimer = setTimeout(attempt, 2000);
+  };
+  attempt();
+}
+function stopModeRetry() { if (modeTimer) { clearTimeout(modeTimer); modeTimer = null; } modePayload = null; }
+$('btnScreen').addEventListener('click', () => sendMode('screen'));
+$('btnWindow').addEventListener('click', () => sendMode('window'));
+
+/* ---------------- статус ---------------- */
+function renderStatus() {
+  if (!latest) {
+    $('stHost').innerHTML = hostId ? '<span class="warn-text">подключение…</span>' : '<span class="err-text">не в сети</span>';
+    $('stCaptured').textContent = '—';
+    $('stMode').textContent = '—';
+    $('stQueue').textContent = '—';
+    $('stActive').textContent = '—';
+    $('stPeers').textContent = '—';
+    return;
+  }
+  $('stHost').innerHTML = `<span class="ok-text">${short(latest.host)}</span>`;
+  $('stCaptured').innerHTML = latest.captured
+    ? '<span class="ok-text">запущен</span>'
+    : '<span class="warn-text">остановлен</span>';
+  $('stMode').textContent = latest.capMode === 'screen' ? '🖥 весь экран' : '🪟 окно игры';
+  const q = Array.isArray(latest.q) ? latest.q : [];
+  $('stQueue').textContent = String(q.length);
+  $('stActive').textContent = latest.active ? short(latest.active) : 'никто';
+  $('stPeers').textContent = String(Object.keys(room ? room.getPeers() : {}).length);
+}
+setInterval(() => { if (room && hostId) renderStatus(); }, 1000);
+
+/* ---------------- авто-подключение при открытии по ссылке ---------------- */
+connect();
+</script>
+</body>
+</html>
