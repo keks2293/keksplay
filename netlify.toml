@@ -1,4 +1,4 @@
-# Netlify: сайт игроков — статическая страница index.html в корне репозитория.
-# Build command не нужен, публикуется вся папка (index.html, host.html, README и т.д.).
+# Netlify: публикуем только сайт игроков из папки site/.
+# Build command не нужен — статика. Локальное приложение (pc/) на Netlify не попадает.
 [build]
-  publish = "."
+  publish = "site"
