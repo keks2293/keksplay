@@ -171,6 +171,7 @@
     </div>
     <div class="row" style="margin-top:10px">
       <button id="fsBtn" class="ghost">⛶ На весь экран</button>
+      <button id="nosoundBtn" class="ghost">🔇 Без звука (меньше задержка)</button>
       <span class="muted small" id="streamInfo"></span>
     </div>
     <div class="hint">Управляйте геймпадом, клавиатурой или экранными кнопками. Кнопка Start/Menu отключена. Если 60 секунд не нажимать кнопки — ход перейдёт следующему.</div>
@@ -230,6 +231,38 @@ const APP_ID = qs.get('app') || DEFAULT_APP_ID;
 const NET = (qs.get('net') || 'mqtt').toLowerCase();
 const PW = qs.get('pw') || '';
 const APP_ORIGIN = location.origin;
+
+/* ---------- минимизация задержки видео (приёмник) ----------
+   jitterBufferTarget = 0 — кадр отдаётся в рендер сразу после декодирования,
+   джиттер-буфер не накапливается (Chrome 124+, Firefox 115+, Safari 27+;
+   в старых браузерах свойство отсутствует — патч просто ничего не сделает).
+   Trystero не открывает доступ к своим RTCPeerConnection, поэтому перехватываем
+   свойство ontrack на прототипе: в обёртке выставляем нулевую цель видеоприёмнику
+   (аудио не трогаем — его буферизация на задержку видео не влияет, в отличие
+   от синхронизации, которую отключает режим «Без звука» ниже). */
+try {
+  const d = Object.getOwnPropertyDescriptor(RTCPeerConnection.prototype, 'ontrack');
+  if (d?.set && typeof d.get === 'function') {
+    window.__lowLatency = { jitterBuffer: 0 }; // диагностика: сколько раз применено
+    Object.defineProperty(RTCPeerConnection.prototype, 'ontrack', {
+      configurable: true,
+      get: d.get,
+      set(fn) {
+        const wrapped = (ev) => {
+          try {
+            const rcv = ev?.transceiver?.receiver;
+            if (rcv && ev.track?.kind === 'video' && 'jitterBufferTarget' in rcv) {
+              rcv.jitterBufferTarget = 0;
+              window.__lowLatency.jitterBuffer += 1;
+            }
+          } catch {}
+          return fn.call(this, ev);
+        };
+        d.set.call(this, wrapped);
+      },
+    });
+  }
+} catch {}
 
 /* Публичные MQTT-брокеры Trystero (сигналинг). Оставлен broker.hivemq.com —
    по замерам с этой сети самый быстрый из живых (~130 мс round-trip против ~280 мс у emqx).
@@ -491,16 +524,44 @@ $('fsBtn').addEventListener('click', () => {
   }).catch(() => {});
 });
 
+/* Режим «Без звука»: аудио-дорожка убирается из отрисовываемого потока —
+   браузер больше не синхронизирует видео с аудиочасами, задержка картинки
+   падает. Плата — тишина (осознанный trade-off для соревновательных игр);
+   выбор сохраняется в localStorage. */
+let noSound = localStorage.getItem('pq_nosound') === '1';
+function streamForRender(s) {
+  return noSound ? new MediaStream(s.getVideoTracks()) : s;
+}
+function renderNosoundBtn() {
+  $('nosoundBtn').textContent = noSound ? '🔊 Со звуком' : '🔇 Без звука (меньше задержка)';
+}
+renderNosoundBtn();
+$('nosoundBtn').addEventListener('click', () => {
+  noSound = !noSound;
+  localStorage.setItem('pq_nosound', noSound ? '1' : '0');
+  renderNosoundBtn();
+  if (videoStream) {
+    video.srcObject = streamForRender(videoStream);
+    if (noSound) {
+      $('soundBtn').hidden = true;
+    } else {
+      const p = video.play();
+      if (p && p.then) p.then(() => { $('soundBtn').hidden = true; }).catch(() => { $('soundBtn').hidden = false; });
+    }
+  }
+});
+
 function attachStream(s) {
   if (!playing) { pendingStream = s; return; }
   if (videoStream === s) return;
   videoStream = s;
   $('streamInfo').textContent = '';
-  video.srcObject = s;
+  video.srcObject = streamForRender(s);
   video.muted = false;
   $('videoWait').hidden = true;
+  $('soundBtn').hidden = noSound;
   const p = video.play();
-  if (p && p.then) p.then(() => { $('soundBtn').hidden = true; }).catch(() => { $('soundBtn').hidden = false; });
+  if (p && p.then) p.then(() => { $('soundBtn').hidden = true; }).catch(() => { $('soundBtn').hidden = noSound; });
   const vt = s.getVideoTracks()[0];
   vt?.addEventListener('ended', () => {
     if (videoStream !== s) return;
@@ -746,7 +807,7 @@ function startInput() {
   sendTimer = setInterval(() => {
     if (!playing || !hostId || !inputAct) return;
     try { inputAct.send({ t: 'in', ...buildInput() }, { target: hostId }).catch(() => {}); } catch {}
-  }, 30); // ~33 Гц
+  }, 16); // ~60 Гц — чаще опрашиваем состояние ввода, тем меньше шаг квантования задержки
 }
 
 function stopInput() {
