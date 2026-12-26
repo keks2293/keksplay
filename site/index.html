@@ -221,11 +221,12 @@ const NET = (qs.get('net') || 'mqtt').toLowerCase();
 const PW = qs.get('pw') || '';
 const APP_ORIGIN = location.origin;
 
-/* Публичные MQTT-брокеры Trystero (сигналинг), доступные из РФ.
+/* Публичные MQTT-брокеры Trystero (сигналинг). Оставлен broker.hivemq.com —
+   по замерам с этой сети самый быстрый из живых (~130 мс round-trip против ~280 мс у emqx).
    Мёртвые public.cloud.shiftr.io и test.mosquitto.org удалены.
-   Своего брокера можно указать через ?broker=wss://host:port/mqtt[,wss://…]
+   Резервного или своего брокера можно добавить через ?broker=wss://host:port/mqtt[,wss://…]
    (важно: одинаково у хоста и у игроков — host.html сам подставляет его в ссылку). */
-const DEFAULT_BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+const DEFAULT_BROKERS = ['wss://broker.hivemq.com:8884/mqtt'];
 const CUSTOM_BROKERS = (qs.get('broker') || '').split(',').map(s => s.trim()).filter(u => /^wss:\/\/\S+$/.test(u));
 
 /* CDN-цепочка для импорта Trystero: esm.sh (пин версии) → esm.run → jsdelivr */
