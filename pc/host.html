@@ -322,8 +322,8 @@ function sendToGuard(payload) {
 function releaseGuard() { sendToGuard(NEUTRAL); }
 setGuardUi();
 connectGuard();
-// страховочная нейтраль, пока никто не играет
-setInterval(() => { if (!activePeerId) sendToGuard(NEUTRAL); }, 500);
+// страховочная нейтраль, пока никто не играет (чаще порога STALE 300 мс в guard, чтобы не было дребезга)
+setInterval(() => { if (!activePeerId) sendToGuard(NEUTRAL); }, 200);
 
 /* =========================================================================
    КОМНАТА TRYSTERO
