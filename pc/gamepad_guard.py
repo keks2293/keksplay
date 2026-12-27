@@ -148,8 +148,11 @@ class VirtualPad:
             self.gp.press_button(BTN[name])
         self.pressed = b
 
-        self.gp.left_joystick(lx, ly)
-        self.gp.right_joystick(rx, ry)
+        # vgamepad (ViGEm) принимает ТОЛЬКО int: стики -32768..32767, триггеры 0..255.
+        # float из WebRTC-пакетов раньше приводил к TypeError в обработчике и обрыву связи.
+        axis = lambda v: int(round(clamp(v, -1.0, 1.0) * 32767))
+        self.gp.left_joystick(axis(axes6[0]), axis(axes6[1]))
+        self.gp.right_joystick(axis(axes6[2]), axis(axes6[3]))
         self.gp.left_trigger(int(round(axes6[4] * 255)))
         self.gp.right_trigger(int(round(axes6[5] * 255)))
         self.gp.update()
