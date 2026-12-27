@@ -595,9 +595,11 @@ async function init() {
   /* --- ввод от активного игрока -> локальный геймпад --- */
   inputAct.onMessage((data, { peerId }) => {
     if (peerId !== activePeerId) return;     // ввод принимается ТОЛЬКО от активного
-    lastInputAt = performance.now();
-    const b = Array.isArray(data?.b) ? data.b.slice(0, 32).map(x => String(x).toUpperCase()) : [];
-    const a = Array.isArray(data?.a) && data.a.length >= 6 ? data.a.slice(0, 6).map(Number) : [0, 0, 0, 0, 0, 0];
+    const b = Array.isArray(data?.b) ? data.b.slice(0, 32).map(x => String(x).toUpperCase()).filter(x => x !== 'START' && x !== 'MENU' && x !== 'GUIDE') : [];
+    const a = Array.isArray(data?.a) && data.a.length >= 6 ? data.a.slice(0, 6).map(Number).map(x => Number.isFinite(x) ? x : 0) : [0, 0, 0, 0, 0, 0];
+    // AFK считается только по реальному вводу: нейтральные пакеты (клиент шлёт их постоянно) не сбрасывают таймер
+    const active = b.length > 0 || Math.hypot(a[0], a[1]) > 0.15 || Math.hypot(a[2], a[3]) > 0.15 || a[4] > 0.08 || a[5] > 0.08;
+    if (active) lastInputAt = performance.now();
     sendToGuard({ t: 'in', b, a });
   });
 
