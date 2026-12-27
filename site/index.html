@@ -81,14 +81,15 @@
   .overlay-btn { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(13,17,23,.88); border: 1px solid #3b82f6; color: #fff; font-weight: 600; padding: 12px 20px; border-radius: 12px; font-size: 15px; }
   #videoWrap:fullscreen { aspect-ratio: auto; border-radius: 0; border: 0; }
   #videoWrap:fullscreen #video { object-fit: contain; }
+  body.playing.show-touch #videoWrap { touch-action: none; }
+  .lock-hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); background: rgba(13,17,23,.82); border: 1px solid #3b82f6; color: #dbeafe; font-size: 12.5px; padding: 6px 12px; border-radius: 999px; white-space: nowrap; max-width: 94%; overflow: hidden; text-overflow: ellipsis; pointer-events: none; z-index: 2; }
 
   /* помощь */
   .keys { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; font-size: 13px; margin: 0; }
-  .keys dt { white-space: nowrap; } .keys dd { margin: 0; color: var(--muted); }
+  .keys dt { color: var(--text); } .keys dd { margin: 0; color: var(--muted); }
   #padBadge { margin-top: 10px; font-size: 13px; }
   #inputBadge { margin-top: 6px; font-size: 13px; }
   .pad-ok { color: #86efac; } .pad-no { color: var(--muted); }
-  .keys kbd.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 
   /* экранный геймпад (тач) */
   #touch { display: none; position: fixed; inset: 0; z-index: 60; pointer-events: none; user-select: none; -webkit-user-select: none; }
@@ -96,21 +97,12 @@
   #stickZone { position: absolute; left: max(16px, env(safe-area-inset-left)); bottom: max(18px, env(safe-area-inset-bottom)); width: 168px; height: 168px; pointer-events: auto; touch-action: none; display: grid; place-items: center; }
   #stickBase { width: 124px; height: 124px; border-radius: 50%; background: radial-gradient(circle at 50% 40%, rgba(59,130,246,.22), rgba(13,17,23,.55)); border: 2px solid rgba(255,255,255,.22); display: grid; place-items: center; touch-action: none; }
   #stickKnob { width: 54px; height: 54px; border-radius: 50%; background: rgba(230,237,243,.85); box-shadow: 0 4px 14px rgba(0,0,0,.5); pointer-events: none; will-change: transform; }
-  #padBtns { position: absolute; right: max(12px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
-  .shoulders { display: flex; gap: 8px; pointer-events: auto; }
-  .shoulders .tbtn { width: 56px; height: 38px; border-radius: 10px; font-size: 13px; }
-  .diamond { display: grid; grid-template-areas: ". y ." "x . b" ". a ."; gap: 6px; pointer-events: auto; }
-  .diamond .y { grid-area: y; } .diamond .x { grid-area: x; } .diamond .b { grid-area: b; } .diamond .a { grid-area: a; }
-  .diamond .tbtn { width: 58px; height: 58px; border-radius: 50%; font-size: 17px; font-weight: 800; }
-  .diamond .tbtn.a { border-color: #22c55e; color: #86efac; }
-  .diamond .tbtn.b { border-color: #ef4444; color: #fca5a5; }
-  .diamond .tbtn.x { border-color: #3b82f6; color: #93c5fd; }
-  .diamond .tbtn.y { border-color: #eab308; color: #fde047; }
-  .extra { display: flex; gap: 6px; pointer-events: auto; }
-  .extra .tbtn { padding: 6px 12px; font-size: 12px; border-radius: 999px; }
-  .tbtn { background: rgba(13,17,23,.62); color: #e6edf3; border: 1.5px solid rgba(255,255,255,.3); backdrop-filter: blur(4px); touch-action: none; user-select: none; -webkit-user-select: none; padding: 0; display: grid; place-items: center; }
+  #padBtns { position: absolute; right: max(12px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }
+  .tgrid { display: grid; grid-template-columns: repeat(3, auto); gap: 6px; pointer-events: auto; }
+  .tbtn { background: rgba(13,17,23,.62); color: #e6edf3; border: 1.5px solid rgba(255,255,255,.3); backdrop-filter: blur(4px); touch-action: none; user-select: none; -webkit-user-select: none; padding: 0 10px; min-width: 56px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-size: 13px; font-weight: 650; }
+  .tbtn.mouse { border-color: #3b82f6; color: #bfdbfe; background: rgba(30,58,138,.45); }
   .tbtn.down { background: rgba(59,130,246,.65); border-color: #93c5fd; transform: scale(.94); }
-  .touch-note { position: absolute; left: 0; right: 0; top: 10px; text-align: center; color: rgba(255,255,255,.55); font-size: 12px; pointer-events: none; }
+  .touch-note { position: absolute; left: 0; right: 0; top: 10px; text-align: center; color: rgba(255,255,255,.65); font-size: 12px; text-shadow: 0 1px 2px #000; pointer-events: none; }
 </style>
 </head>
 <body>
@@ -168,53 +160,47 @@
       <video id="video" autoplay playsinline></video>
       <div id="videoWait" class="video-wait">Ожидание видеопотока от стримера…</div>
       <button id="soundBtn" class="overlay-btn" hidden>🔊 Нажмите, чтобы включить звук</button>
+      <div id="lockHint" class="lock-hint" hidden>🖱 Кликните по видео — мышь в игре · Esc освобождает курсор</div>
     </div>
     <div class="row" style="margin-top:10px">
       <button id="fsBtn" class="ghost">⛶ На весь экран</button>
       <button id="nosoundBtn" class="ghost">🔇 Без звука (меньше задержка)</button>
       <span class="muted small" id="streamInfo"></span>
     </div>
-    <div class="hint">Управляйте геймпадом, клавиатурой или экранными кнопками. Кнопка Start/Menu отключена. Если 60 секунд не нажимать кнопки — ход перейдёт следующему.</div>
+    <div class="hint">Клавиатура и мышь работают как в игре: кликните по видео, чтобы захватить мышь (Esc — освободить курсор). На телефоне — джойстик слева, свайп по видео и кнопки справа. Если 60 секунд нет ввода — ход перейдёт следующему.</div>
   </section>
 
   <!-- справка -->
   <section class="card" id="helpCard">
-    <h2>Управление с клавиатуры</h2>
+    <h2>Управление клавиатурой и мышью</h2>
     <dl class="keys">
-      <dt><kbd data-k="KeyW">W</kbd><kbd data-k="KeyA">A</kbd><kbd data-k="KeyS">S</kbd><kbd data-k="KeyD">D</kbd></dt><dd>левый стик (движение)</dd>
-      <dt><kbd data-k="ArrowUp">↑</kbd><kbd data-k="ArrowDown">↓</kbd><kbd data-k="ArrowLeft">←</kbd><kbd data-k="ArrowRight">→</kbd></dt><dd>D-pad (крестовина)</dd>
-      <dt><kbd data-k="Space">Space</kbd> · <kbd data-k="KeyK">K</kbd> · <kbd data-k="KeyJ">J</kbd> · <kbd data-k="KeyL">L</kbd></dt><dd>кнопки A · B · X · Y</dd>
-      <dt><kbd data-k="KeyQ">Q</kbd> · <kbd data-k="KeyE">E</kbd></dt><dd>LB · RB (бамперы)</dd>
-      <dt><kbd data-k="KeyZ">Z</kbd> · <kbd data-k="KeyC">C</kbd></dt><dd>LT · RT (триггеры)</dd>
-      <dt><kbd data-k="KeyF">F</kbd> · <kbd data-k="KeyG">G</kbd> · <kbd data-k="Backspace">Backspace</kbd></dt><dd>L3 (клик стика) · R3 · Back</dd>
+      <dt><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dt><dd>движение (как в игре)</dd>
+      <dt>🖱 Мышь</dt><dd>обзор — кликните по видео, чтобы захватить курсор (Esc освобождает)</dd>
+      <dt>ЛКМ · ПКМ · колесо</dt><dd>кнопки и колесо мыши</dd>
+      <dt><kbd>Space</kbd> · <kbd>E</kbd> · <kbd>R</kbd> · <kbd>Shift</kbd> · <kbd>Tab</kbd> · <kbd>Esc</kbd> · <kbd>1</kbd>–<kbd>9</kbd></dt><dd>как в игре</dd>
     </dl>
-    <div class="hint">Нажатия клавиш подсвечиваются здесь сразу — значит, клавиатура работает. Физический геймпад (Xbox-раскладка) определяется автоматически: подключите его и нажмите на нём любую кнопку — Chrome «просыпает» геймпад только после нажатия. На телефоне нажмите «Сенсорные кнопки» или просто коснитесь экрана — джойстик слева, кнопки справа.</div>
+    <div class="hint">Ввод передаётся в игру как есть: физические скан-коды клавиш и относительное движение мыши (без эмуляции геймпада). Alt/Ctrl/Win и неизвестные клавиши не перехватываются. На телефоне включите «Сенсорные кнопки»: джойстик слева — WASD, свайп по видео — мышь, кнопки справа — ЛКМ/ПКМ и клавиши. Физический геймпад (Xbox-раскладка) маппится в клавиатуру и мышь: левый стик → WASD, правый стик → обзор, RT → ЛКМ, LT → ПКМ, A → Space, X → E, Y → Tab, LB → Shift.</div>
     <div id="padBadge" class="pad-no">🎮 Геймпад не обнаружен — подключите геймпад и нажмите на нём любую кнопку</div>
-    <div id="inputBadge" class="pad-no">⌨️ Клавиатура/кнопки активны — ввод пойдёт хосту, когда начнётся ваш ход</div>
+    <div id="inputBadge" class="pad-no">⌨️ Клавиатура и мышь активны — ввод пойдёт в игру, когда начнётся ваш ход</div>
   </section>
 </main>
 
-<!-- экранный геймпад -->
+<!-- экранные кнопки для телефона -->
 <div id="touch" aria-hidden="true">
-  <div class="touch-note">Левый стик — ходьба · кнопки справа</div>
+  <div class="touch-note">Джойстик слева — WASD · свайп по видео — мышь · кнопки справа</div>
   <div id="stickZone"><div id="stickBase"><div id="stickKnob"></div></div></div>
   <div id="padBtns">
-    <div class="shoulders">
-      <button class="tbtn" data-btn="LT">LT</button>
-      <button class="tbtn" data-btn="LB">LB</button>
-      <button class="tbtn" data-btn="RB">RB</button>
-      <button class="tbtn" data-btn="RT">RT</button>
+    <div class="tgrid">
+      <button class="tbtn" data-key="Tab">Tab</button>
+      <button class="tbtn" data-key="KeyR">R</button>
+      <button class="tbtn" data-key="Escape">Esc</button>
+      <button class="tbtn" data-key="ShiftLeft">Shift</button>
+      <button class="tbtn" data-key="KeyE">E</button>
+      <button class="tbtn" data-key="Space">Space</button>
     </div>
-    <div class="diamond">
-      <button class="tbtn y" data-btn="Y">Y</button>
-      <button class="tbtn x" data-btn="X">X</button>
-      <button class="tbtn b" data-btn="B">B</button>
-      <button class="tbtn a" data-btn="A">A</button>
-    </div>
-    <div class="extra">
-      <button class="tbtn" data-btn="BACK">⧉ Back</button>
-      <button class="tbtn" data-btn="LS">L3</button>
-      <button class="tbtn" data-btn="RS">R3</button>
+    <div class="tgrid" style="grid-template-columns: repeat(2, auto)">
+      <button class="tbtn mouse" data-mb="R">ПКМ</button>
+      <button class="tbtn mouse" data-mb="L">ЛКМ</button>
     </div>
   </div>
 </div>
@@ -605,67 +591,46 @@ $('qualitySel').addEventListener('change', () => {
 });
 
 /* =========================================================================
-   ВВОД: клавиатура + физический геймпад + сенсорные кнопки
+   ВВОД: клавиатура + мышь + физический геймпад + сенсор
+   На игровой ПК ввод уходит КАК ЕСТЬ через Win32 SendInput (gamepad_guard.py):
+   клавиши — физическими скан-кодами, мышь — относительным смещением,
+   кнопками и колесом. Виртуальный геймпад больше не эмулируется.
    ========================================================================= */
+// Белый список совпадает с KEY_SCAN в gamepad_guard.py (Alt/Ctrl/Win не передаются).
+const KB_ALLOWED = new Set([
+  ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(c => 'Key' + c),
+  ...'0123456789'.split('').map(c => 'Digit' + c),
+  'Space', 'Enter', 'Tab', 'Backspace', 'Escape', 'ShiftLeft', 'ShiftRight',
+  'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash', 'Semicolon', 'Quote', 'Backquote', 'Comma', 'Period', 'Slash',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+  ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
+]);
+const MOUSE_BTN = { 0: 'L', 1: 'M', 2: 'R', 3: 'X1', 4: 'X2' };
 const kb = new Set();
-const touch = { buttons: new Set(), stick: { id: null, x: 0, y: 0 } };
-
-const KEY_BTN = {
-  Space: 'A', KeyK: 'B', KeyJ: 'X', KeyL: 'Y',
-  KeyQ: 'LB', KeyE: 'RB', KeyF: 'LS', KeyG: 'RS',
-  Backspace: 'BACK',
-  ArrowUp: 'DPAD_UP', ArrowDown: 'DPAD_DOWN', ArrowLeft: 'DPAD_LEFT', ArrowRight: 'DPAD_RIGHT',
+const mouse = { buttons: new Set(), dx: 0, dy: 0, wheel: 0, locked: false };
+const touch = {
+  keys: new Set(), mouse: new Set(),
+  stick: { id: null, x: 0, y: 0 },
+  lookId: null, lastX: 0, lastY: 0,
 };
-const PREVENT_KEYS = new Set([...Object.keys(KEY_BTN), 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyC']);
-const PAD_BTN = {
-  0: 'A', 1: 'B', 2: 'X', 3: 'Y', 4: 'LB', 5: 'RB', 8: 'BACK',
-  10: 'LS', 11: 'RS', 12: 'DPAD_UP', 13: 'DPAD_DOWN', 14: 'DPAD_LEFT', 15: 'DPAD_RIGHT',
-};
-// 9 = START/MENU и 16 = GUIDE намеренно отсутствуют: они никогда не отправляются
+const videoWrap = $('videoWrap');
 
-/* --- визуальная обратная связь ввода ---
-   Клавиатура/кнопки подсвечиваются сразу при нажатии (и до, и во время хода),
-   а хосту ввод отправляется только когда у игрока активный ход. */
-const KEY_TBTN = { Space: 'A', KeyK: 'B', KeyJ: 'X', KeyL: 'Y', KeyQ: 'LB', KeyE: 'RB', KeyZ: 'LT', KeyC: 'RT', KeyF: 'LS', KeyG: 'RS', Backspace: 'BACK' };
-const MOVE_CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
-const KB_STICK_R = 35;
-function kbdStick() {
-  if (touch.stick.id !== null) return; // не мешаем сенсорному джойстику
-  const kx = (kb.has('KeyD') ? 1 : 0) - (kb.has('KeyA') ? 1 : 0);
-  const ky = (kb.has('KeyW') ? 1 : 0) - (kb.has('KeyS') ? 1 : 0);
-  if (!kx && !ky) { stickKnob.style.transform = 'translate(0px, 0px)'; return; }
-  const n = Math.hypot(kx, ky);
-  stickKnob.style.transform = `translate(${kx / n * KB_STICK_R}px, ${-ky / n * KB_STICK_R}px)`;
-}
-function inputFeedback(code, on) {
-  document.querySelectorAll(`kbd[data-k="${code}"]`).forEach(el => el.classList.toggle('on', on));
-  const name = KEY_TBTN[code];
-  if (name) document.querySelector(`#touch .tbtn[data-btn="${name}"]`)?.classList.toggle('down', on);
-  if (MOVE_CODES.has(code)) kbdStick();
-}
-function clearInputFeedback() {
-  document.querySelectorAll('kbd.on').forEach(el => el.classList.remove('on'));
-  document.querySelectorAll('#touch .tbtn.down').forEach(el => el.classList.remove('down'));
-  kbdStick();
-}
-
+/* --- клавиатура: зажатые физические клавиши (e.code) --- */
 window.addEventListener('keydown', e => {
   const t = e.target;
   if (t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-  if (!PREVENT_KEYS.has(e.code)) return;
+  if (e.ctrlKey || e.altKey || e.metaKey) return; // сочетания с Ctrl/Alt/Win — браузеру, не игре
+  if (!KB_ALLOWED.has(e.code)) return;
   kb.add(e.code);
-  inputFeedback(e.code, true);
-  // вне игры не отменяем дефолтное поведение на кнопках/ссылках (доступность: Space/Enter их активируют);
-  // во время хода гасим скролл и случайные клики по сфокусированной кнопке
-  const onControl = t instanceof HTMLElement && (t.tagName === 'BUTTON' || t.tagName === 'A' || t.tagName === 'SELECT');
+  // вне игры не отменяем дефолт на кнопках/ссылках (доступность: Space/Enter их активируют);
+  // во время хода гасим прокрутку, Tab-фокус и случайные клики
+  const onControl = t instanceof HTMLElement && (t.tagName === 'BUTTON' || t.tagName === 'A');
   if (playing || !onControl) e.preventDefault();
 });
 window.addEventListener('keyup', e => {
-  if (!PREVENT_KEYS.has(e.code)) return;
-  kb.delete(e.code);
-  inputFeedback(e.code, false);
+  if (KB_ALLOWED.has(e.code)) kb.delete(e.code);
 });
-window.addEventListener('blur', () => { kb.clear(); clearInputFeedback(); });
+window.addEventListener('blur', () => { kb.clear(); mouse.buttons.clear(); });
 
 /* --- сенсорный джойстик --- */
 const stickZone = $('stickZone'), stickBase = $('stickBase'), stickKnob = $('stickKnob');
@@ -698,16 +663,25 @@ stickZone.addEventListener('pointerup', stickUp);
 stickZone.addEventListener('pointercancel', stickUp);
 stickZone.addEventListener('lostpointercapture', stickUp);
 
-/* --- сенсорные кнопки --- */
+/* --- сенсорные кнопки: клавиши и кнопки мыши --- */
+let lastTouchAt = 0; // чтобы тап/свайп по видео не считался кликом-запросом захвата мыши
 document.querySelectorAll('#touch .tbtn').forEach(btn => {
-  const name = btn.dataset.btn;
+  const key = btn.dataset.key || null;
+  const mb = btn.dataset.mb || null;
+  if (!key && !mb) return;
   const down = e => {
     e.preventDefault();
     try { btn.setPointerCapture(e.pointerId); } catch {}
-    touch.buttons.add(name);
+    if (key) touch.keys.add(key);
+    if (mb) touch.mouse.add(mb);
     btn.classList.add('down');
+    lastTouchAt = performance.now();
   };
-  const up = () => { touch.buttons.delete(name); btn.classList.remove('down'); };
+  const up = () => {
+    if (key) touch.keys.delete(key);
+    if (mb) touch.mouse.delete(mb);
+    btn.classList.remove('down');
+  };
   btn.addEventListener('pointerdown', down);
   btn.addEventListener('pointerup', up);
   btn.addEventListener('pointercancel', up);
@@ -715,31 +689,98 @@ document.querySelectorAll('#touch .tbtn').forEach(btn => {
   btn.addEventListener('contextmenu', e => e.preventDefault());
 });
 
-/* --- физический геймпад --- */
+/* --- мышь на ПК: Pointer Lock (обзор, кнопки, колесо) --- */
+function requestMouseLock() {
+  if (!playing || mouse.locked || !videoWrap.requestPointerLock) return;
+  // unadjustedMovement — «сырое» движение без ускорения курсора (Chrome); при отказе — обычный захват
+  try {
+    const p = videoWrap.requestPointerLock({ unadjustedMovement: true });
+    if (p && typeof p.catch === 'function') p.catch(() => { try { videoWrap.requestPointerLock(); } catch {} });
+  } catch { try { videoWrap.requestPointerLock(); } catch {} }
+}
+function updateLockHint() {
+  const el = $('lockHint');
+  if (!el) return;
+  const fine = matchMedia('(any-pointer: fine)').matches;
+  el.hidden = !(playing && !mouse.locked && fine && !document.body.classList.contains('show-touch'));
+}
+videoWrap.addEventListener('click', e => {
+  if (!playing || mouse.locked) return;
+  if (performance.now() - lastTouchAt < 600) return; // это был тач-свайп
+  if (e.target instanceof HTMLElement && e.target.closest('button')) return;
+  requestMouseLock();
+});
+videoWrap.addEventListener('contextmenu', e => { if (playing) e.preventDefault(); });
+document.addEventListener('pointerlockchange', () => {
+  mouse.locked = document.pointerLockElement === videoWrap;
+  mouse.buttons.clear(); mouse.dx = 0; mouse.dy = 0;
+  updateLockHint();
+});
+document.addEventListener('pointerlockerror', () => { mouse.locked = false; updateLockHint(); });
+
+document.addEventListener('mousemove', e => {
+  if (!mouse.locked || !playing) return;
+  mouse.dx += e.movementX || 0;
+  mouse.dy += e.movementY || 0;
+});
+document.addEventListener('mousedown', e => {
+  if (!mouse.locked || !playing) return;
+  const b = MOUSE_BTN[e.button];
+  if (!b) return;
+  e.preventDefault();
+  mouse.buttons.add(b);
+});
+document.addEventListener('mouseup', e => {
+  const b = MOUSE_BTN[e.button];
+  if (b) mouse.buttons.delete(b);
+});
+window.addEventListener('wheel', e => {
+  if (!mouse.locked || !playing) return;
+  e.preventDefault();
+  // deltaMode: 0 — пиксели, 1 — строки, 2 — страницы; 100 px ≈ один щелчок колеса
+  const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 100 : 1);
+  mouse.wheel -= px / 100; // вверх = +1
+  if (mouse.wheel > 10) mouse.wheel = 10; else if (mouse.wheel < -10) mouse.wheel = -10;
+}, { passive: false });
+
+/* --- свайп по видео на телефоне = движение мыши --- */
+const TOUCH_LOOK_GAIN = 2.0; // «пиксели мыши» на пиксель свайпа
+videoWrap.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'touch' || !playing) return;
+  if (e.target instanceof HTMLElement && e.target.closest('button')) return;
+  if (touch.lookId !== null) return;
+  e.preventDefault();
+  touch.lookId = e.pointerId;
+  touch.lastX = e.clientX; touch.lastY = e.clientY;
+  lastTouchAt = performance.now();
+  try { videoWrap.setPointerCapture(e.pointerId); } catch {}
+});
+videoWrap.addEventListener('pointermove', e => {
+  if (touch.lookId !== e.pointerId) return;
+  e.preventDefault();
+  mouse.dx += (e.clientX - touch.lastX) * TOUCH_LOOK_GAIN;
+  mouse.dy += (e.clientY - touch.lastY) * TOUCH_LOOK_GAIN;
+  touch.lastX = e.clientX; touch.lastY = e.clientY;
+});
+const touchLookEnd = e => { if (touch.lookId === e.pointerId) touch.lookId = null; };
+videoWrap.addEventListener('pointerup', touchLookEnd);
+videoWrap.addEventListener('pointercancel', touchLookEnd);
+videoWrap.addEventListener('lostpointercapture', touchLookEnd);
+
+/* --- физический геймпад: маппинг в клавиатуру и мышь (без виртуального геймпада) --- */
+const PAD_KEY = {
+  0: 'Space', 1: 'Escape', 2: 'KeyE', 3: 'Tab', 4: 'ShiftLeft', 5: 'KeyR',
+  12: 'ArrowUp', 13: 'ArrowDown', 14: 'ArrowLeft', 15: 'ArrowRight',
+};
+const PAD_LOOK = 22; // «пиксели мыши» за тик (60 Гц) при полном отклонении правого стика
 function findPad() {
   try { return [...(navigator.getGamepads ? navigator.getGamepads() : [])].find(g => g && g.connected) || null; }
   catch { return null; }
 }
-function readGamepad() {
-  const out = { buttons: [], lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0 };
-  const pad = findPad();
-  if (!pad) return out;
-  const dz = v => (Math.abs(v) < 0.15 ? 0 : v);
-  // Gamepad API: ось Y положительна ВНИЗ (axes[1] = +1 при наклоне вниз).
-  // guard/XInput (vgamepad): sThumbLY положительна ВВЕРХ. Поэтому Y обоих стиков инвертируем.
-  // (WASD и сенсорный джойстик уже отдают «вверх = +1».)
-  out.lx = dz(pad.axes[0] || 0); out.ly = -dz(pad.axes[1] || 0);
-  out.rx = dz(pad.axes[2] || 0); out.ry = -dz(pad.axes[3] || 0);
-  out.lt = pad.buttons[6]?.value || 0;
-  out.rt = pad.buttons[7]?.value || 0;
-  pad.buttons.forEach((b, i) => { const n = PAD_BTN[i]; if (n && b.pressed) out.buttons.push(n); });
-  return out;
-}
-/* Индикатор геймпада обновляется постоянно (не только во время хода!) */
 function updatePadBadge() {
   const pad = findPad();
   const txt = pad
-    ? `🎮 Геймпад обнаружен: ${pad.id}`
+    ? `🎮 Геймпад: ${pad.id} (левый стик → WASD, правый → мышь, RT → ЛКМ, LT → ПКМ)`
     : '🎮 Геймпад не обнаружен — подключите геймпад и нажмите на нём любую кнопку (Chrome показывает геймпад только после нажатия)';
   if (txt !== lastPadText) {
     lastPadText = txt;
@@ -753,35 +794,47 @@ setInterval(updatePadBadge, 300);
 
 /* --- сборка итогового состояния ввода --- */
 function buildInput() {
-  const bs = new Set();
-  let lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
+  const keys = new Set(kb);
+  const mbs = new Set(mouse.buttons);
 
-  // клавиатура: WASD -> левый стик (диагонали нормализуются)
-  const kx = (kb.has('KeyD') ? 1 : 0) - (kb.has('KeyA') ? 1 : 0);
-  const ky = (kb.has('KeyW') ? 1 : 0) - (kb.has('KeyS') ? 1 : 0);
-  if (kx || ky) { const n = Math.hypot(kx, ky); lx = kx / n; ly = ky / n; }
-  for (const code of kb) { const b = KEY_BTN[code]; if (b) bs.add(b); }
-  if (kb.has('KeyZ')) lt = 1;
-  if (kb.has('KeyC')) rt = 1;
+  // сенсорный джойстик -> WASD (цифровые клавиши, как с клавиатуры)
+  if (touch.stick.id !== null) {
+    const sx = touch.stick.x, sy = touch.stick.y; // sy: вверх = +1
+    if (sx > 0.35) keys.add('KeyD');
+    if (sx < -0.35) keys.add('KeyA');
+    if (sy > 0.35) keys.add('KeyW');
+    if (sy < -0.35) keys.add('KeyS');
+  }
+  for (const k of touch.keys) keys.add(k);
+  for (const b of touch.mouse) mbs.add(b);
 
-  // сенсор: джойстик перекрывает клавиатуру, если активен
-  if (touch.stick.id !== null) { lx = touch.stick.x; ly = touch.stick.y; }
-  for (const b of touch.buttons) {
-    if (b === 'LT') lt = Math.max(lt, 1);
-    else if (b === 'RT') rt = Math.max(rt, 1);
-    else bs.add(b);
+  let padDx = 0, padDy = 0;
+  // физический геймпад: левый стик -> WASD, правый стик -> движение мыши
+  const pad = findPad();
+  if (pad && playing) {
+    const axes = pad.axes || [];
+    const lx = axes[0] || 0, ly = -(axes[1] || 0); // Gamepad API: Y положительна вниз
+    if (lx < -0.35) keys.add('KeyA');
+    if (lx > 0.35) keys.add('KeyD');
+    if (ly > 0.35) keys.add('KeyW');
+    if (ly < -0.35) keys.add('KeyS');
+    const rx = Math.abs(axes[2] || 0) > 0.15 ? axes[2] : 0;
+    const ry = Math.abs(axes[3] || 0) > 0.15 ? -(axes[3] || 0) : 0;
+    padDx = rx * PAD_LOOK; padDy = ry * PAD_LOOK;
+    (pad.buttons || []).forEach((b, i) => { const k = PAD_KEY[i]; if (k && b.pressed) keys.add(k); });
+    if ((pad.buttons[6]?.value || 0) > 0.3) mbs.add('R'); // LT -> ПКМ
+    if ((pad.buttons[7]?.value || 0) > 0.3) mbs.add('L'); // RT -> ЛКМ
   }
 
-  // физический геймпад: стики перекрывают, если отклонены сильнее
-  const pad = readGamepad();
-  if (Math.hypot(pad.lx, pad.ly) > Math.hypot(lx, ly)) { lx = pad.lx; ly = pad.ly; }
-  rx = pad.rx; ry = pad.ry;
-  lt = Math.max(lt, pad.lt); rt = Math.max(rt, pad.rt);
-  for (const b of pad.buttons) bs.add(b);
+  // накопленное движение мыши отдаём целыми «пикселями», дробный остаток остаётся на следующий тик
+  const ownDx = Math.trunc(mouse.dx), ownDy = Math.trunc(mouse.dy);
+  mouse.dx -= ownDx; mouse.dy -= ownDy;
+  const outDx = Math.max(-1000, Math.min(1000, ownDx + Math.trunc(padDx)));
+  const outDy = Math.max(-1000, Math.min(1000, ownDy + Math.trunc(padDy)));
+  const outW = Math.trunc(mouse.wheel);
+  mouse.wheel -= outW;
 
-  // старт/меню никогда не отправляем (защита продублирована в gamepad_guard.py)
-  bs.delete('START'); bs.delete('MENU'); bs.delete('GUIDE');
-  return { b: [...bs], a: [lx, ly, rx, ry, lt, rt] };
+  return { k: [...keys], mb: [...mbs], mdx: outDx, mdy: outDy, w: outW };
 }
 
 /* =========================================================================
@@ -793,6 +846,7 @@ function startPlay() {
   $('queueCard').classList.add('hidden');
   $('stageCard').classList.remove('hidden');
   if (pendingStream) { const s = pendingStream; pendingStream = null; attachStream(s); }
+  updateLockHint();
   startInput();
 }
 
@@ -816,9 +870,15 @@ function startInput() {
 function stopInput() {
   if (sendTimer) { clearInterval(sendTimer); sendTimer = null; }
   kb.clear();
-  touch.buttons.clear(); touch.stick.id = null; touch.stick.x = 0; touch.stick.y = 0;
+  touch.keys.clear(); touch.mouse.clear();
+  touch.stick.id = null; touch.stick.x = 0; touch.stick.y = 0;
+  touch.lookId = null;
   stickKnob.style.transform = 'translate(0px, 0px)';
   document.querySelectorAll('#touch .tbtn.down').forEach(b => b.classList.remove('down'));
+  mouse.buttons.clear(); mouse.dx = 0; mouse.dy = 0; mouse.wheel = 0;
+  if (document.pointerLockElement === videoWrap) { try { document.exitPointerLock(); } catch {} }
+  mouse.locked = false;
+  updateLockHint();
 }
 
 /* =========================================================================
@@ -829,8 +889,8 @@ function updateInputBadge() {
   if (!el) return;
   const active = playing && !!hostId;
   const txt = active
-    ? '🟢 Ваш ход — клавиатура, геймпад и экранные кнопки отправляются хосту'
-    : '⌨️ Клавиатура/кнопки активны — ввод пойдёт хосту, когда начнётся ваш ход';
+    ? '🟢 Ваш ход — клавиатура, мышь и геймпад отправляются в игру'
+    : '⌨️ Клавиатура и мышь активны — ввод пойдёт в игру, когда начнётся ваш ход';
   if (txt !== lastInputText) {
     lastInputText = txt;
     el.textContent = txt;
@@ -841,6 +901,7 @@ function updateInputBadge() {
 function refresh() {
   const now = performance.now();
   updateInputBadge();
+  updateLockHint();
 
   if (leftRoom) { renderLeft(); return; }
   if (!room || !myPeerId) { renderOffline('Подключение…', ''); return; }

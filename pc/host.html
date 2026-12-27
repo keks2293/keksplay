@@ -88,7 +88,7 @@
   <h1>🎮 P2P-хост игры</h1>
   <span class="badge"><span id="roomDot" class="dot"></span>Комната: <b id="roomLabel">…</b></span>
   <span class="badge"><span id="netDot" class="dot"></span>Сигналинг: <b id="netLabel">…</b></span>
-  <span class="badge"><span id="guardDot" class="dot"></span>Геймпад: <b id="guardText">подключение…</b></span>
+  <span class="badge"><span id="guardDot" class="dot"></span>Ввод (клавиатура+мышь): <b id="guardText">подключение…</b></span>
   <span class="badge">Зрителей в комнате: <b id="peerCount">0</b></span>
   <span class="badge" title="Качество видео текущего хода — каждый игрок выбирает его на своей странице">Качество: <b id="qualityLabel">Авто</b></span>
   <span class="badge" title="Источник захвата: окно игры или весь экран (переключает модератор удалённо)">Захват: <b id="capModeLabel">окно</b></span>
@@ -105,8 +105,8 @@
         <button id="stopCaptureBtn" disabled>■ Остановить захват</button>
       </div>
       <div class="hint">
-        Выберите окно игры (не вкладку браузера) и включите «Поделиться звуком».
-        Для автозапуска без диалога запускайте Chrome с флагом
+        Выберите <b>«Весь экран»</b> (не окно — только так Chrome/Edge отдают звук) и включите
+        «Поделиться системным звуком». Для автозапуска без диалога запускайте Chrome с флагом
         <code>--auto-select-desktop-capture-source="Заголовок окна игры"</code>.
         Качество видео (разрешение/FPS/битрейт) каждый игрок выбирает у себя — селектор «Качество»
         в шапке его страницы; хост применяет режим к захвату и энкодеру автоматически.
@@ -189,10 +189,10 @@
     <div class="card">
       <h2>Памятка запуска</h2>
       <ol class="small muted" style="margin: 0; padding-left: 18px; line-height: 1.7">
-        <li>Запустите <code>gamepad_guard.py</code> с <code>--game-process</code> / <code>--game-title</code> (см. <code>--list-windows</code>).</li>
-        <li>Игра — в режиме «Оконный без рамок», окно игры на переднем плане во время игры.</li>
+        <li>Запустите <code>gamepad_guard.py</code> с <code>--game-process</code> / <code>--game-title</code> (см. <code>--list-windows</code>). Имя файла старое, но эмуляции геймпада в нём больше нет: он подаёт клавиатуру и мышь через SendInput. ViGEmBus/vgamepad не нужны.</li>
+        <li>Игра — в режиме «Оконный без рамок», окно игры на переднем плане во время игры (guard отпускает ввод, если фокус ушёл).</li>
         <li>Откройте <code>host.html</code> в Chrome (лучше через локальный сервер: <code>http://localhost:8080/host.html</code>).</li>
-        <li>Нажмите «Захватить экран», выберите окно игры, включите системный звук.</li>
+        <li>Нажмите «Захватить экран», выберите «Весь экран» и включите системный звук.</li>
         <li>Отправьте игрокам ссылку из блока «Ссылка для игроков».</li>
       </ol>
     </div>
@@ -237,7 +237,7 @@ const TRYSTERO_CDN = {
 
 const GUARD_URL = 'ws://127.0.0.1:9000';
 const MAX_QUEUE = 100;
-const NEUTRAL = { t: 'in', b: [], a: [0, 0, 0, 0, 0, 0] };
+const NEUTRAL = { t: 'in', k: [], mb: [], mdx: 0, mdy: 0, w: 0 };
 
 const $ = id => document.getElementById(id);
 const short = id => (id ? String(id).slice(0, 6) : '—');
@@ -592,15 +592,25 @@ async function init() {
     }
   });
 
-  /* --- ввод от активного игрока -> локальный геймпад --- */
+  /* --- ввод от активного игрока -> клавиатура и мышь на игровом ПК ---
+     Новый формат (без эмуляции геймпада): k — зажатые клавиши, mb — кнопки мыши,
+     mdx/mdy — относительное движение мыши, w — колесо. */
   inputAct.onMessage((data, { peerId }) => {
     if (peerId !== activePeerId) return;     // ввод принимается ТОЛЬКО от активного
-    const b = Array.isArray(data?.b) ? data.b.slice(0, 32).map(x => String(x).toUpperCase()).filter(x => x !== 'START' && x !== 'MENU' && x !== 'GUIDE') : [];
-    const a = Array.isArray(data?.a) && data.a.length >= 6 ? data.a.slice(0, 6).map(Number).map(x => Number.isFinite(x) ? x : 0) : [0, 0, 0, 0, 0, 0];
+    const k = Array.isArray(data?.k)
+      ? data.k.slice(0, 32).map(x => String(x)).filter(x => /^[A-Za-z0-9]{2,16}$/.test(x))
+      : [];
+    const mb = Array.isArray(data?.mb)
+      ? data.mb.slice(0, 5).map(x => String(x)).filter(x => x === 'L' || x === 'R' || x === 'M' || x === 'X1' || x === 'X2')
+      : [];
+    const num = (v, lim) => { const n = Number(v); return Number.isFinite(n) ? Math.max(-lim, Math.min(lim, n)) : 0; };
+    const mdx = Math.round(num(data?.mdx, 1000));
+    const mdy = Math.round(num(data?.mdy, 1000));
+    const w = num(data?.w, 10);
     // AFK считается только по реальному вводу: нейтральные пакеты (клиент шлёт их постоянно) не сбрасывают таймер
-    const active = b.length > 0 || Math.hypot(a[0], a[1]) > 0.15 || Math.hypot(a[2], a[3]) > 0.15 || a[4] > 0.08 || a[5] > 0.08;
+    const active = k.length > 0 || mb.length > 0 || mdx !== 0 || mdy !== 0 || w !== 0;
     if (active) lastInputAt = performance.now();
-    sendToGuard({ t: 'in', b, a });
+    sendToGuard({ t: 'in', k, mb, mdx, mdy, w });
   });
 
   /* --- заявка игрока на качество видео (схема Moonlight: клиент просит — хост настраивает) --- */
@@ -750,7 +760,7 @@ function endTurn(reason, requeue) {
   if (!activePeerId) return;
   const old = activePeerId;
   activePeerId = null;
-  releaseGuard(); // немедленная нейтраль геймпада
+  releaseGuard(); // немедленный сброс ввода (отпустить клавиши и кнопки мыши)
   if (stream) {
     try { room.removeStream(stream, { target: old }); } catch (e) { log('removeStream: ' + e.message, 'w'); }
   }
@@ -774,7 +784,7 @@ $('clearQueueBtn').addEventListener('click', () => {
   log(`Очередь очищена (${n} чел.)`, 'w');
   dirty = true; updateUI(); broadcastState();
 });
-$('releaseAllBtn').addEventListener('click', () => { releaseGuard(); log('Отправлена нейтраль в gamepad_guard.py'); });
+$('releaseAllBtn').addEventListener('click', () => { releaseGuard(); log('Отправлен сброс ввода (нейтраль) в gamepad_guard.py'); });
 
 /* =========================================================================
    ЗАХВАТ ЭКРАНА

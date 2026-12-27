@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-gamepad_guard.py — мост «браузер (WebRTC) -> виртуальный Xbox 360 геймпад» для игрового ПК.
+gamepad_guard.py — мост «браузер (WebRTC) -> клавиатура и мышь Windows» для игрового ПК.
 
-Принимает JSON по ws://127.0.0.1:9000 от host.html и применяет ввод к vgamepad
+Имя файла историческое: виртуальный геймпад (vgamepad / ViGEmBus) больше НЕ используется.
+Ввод игрока подаётся в игру как есть, через Win32 SendInput:
+  * клавиши — физическими скан-кодами (не зависят от раскладки ПК);
+  * мышь — относительным смещением (обзор), кнопками и колесом.
+
+Принимает JSON по ws://127.0.0.1:9000 от host.html и применяет ввод
 ТОЛЬКО пока активное окно — окно игры.
 
 Протокол (JSON):
-  {"t":"in","b":["A","B","DPAD_UP",...],"a":[lx,ly,rx,ry,lt,rt]}
-     b — зажатые кнопки: A B X Y LB RB LS RS BACK DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT
-         (START / MENU / GUIDE игнорируются всегда, чтобы игру нельзя было закрыть/свернуть)
-     a — оси: lx,ly,rx,ry в [-1..1]; lt,rt в [0..1]
+  {"t":"in","k":["KeyW","Space",...],"mb":["L","R","M","X1","X2"],
+   "mdx":<px>,"mdy":<px>,"w":<колесо, +вверх/-вниз>}
+     k  — зажатые клавиши (KeyboardEvent.code); неизвестные/запрещённые отбрасываются
+     mb — зажатые кнопки мыши: L (левая), R (правая), M (средняя), X1/X2 (боковые)
+     mdx/mdy — относительное смещение мыши с прошлого пакета (накапливается)
+     w  — колесо мыши в «щелчках» (1 = один щелчок вверх)
   {"t":"ping"} — проверка связи (ответ: {"t":"pong"})
   {"t":"recapture","mode":"window"|"screen","title":"..."}
      — перезапуск Chrome на игровом ПК с выбранным источником захвата
@@ -22,14 +29,16 @@ gamepad_guard.py — мост «браузер (WebRTC) -> виртуальны�
 
 Защита:
   * ввод применяется только когда окно игры на переднем плане (--no-focus отключает проверку);
+  * Alt, Ctrl, Win, CapsLock и любые неизвестные клавиши НЕ передаются — сочетания
+    вроде Alt+F4 / Ctrl+W / Win+L из браузера игру не закроют;
   * при потере фокуса, обрыве связи или устаревании пакетов > STALE_SEC (0.3 с) —
-    все кнопки отпускаются, стики и триггеры уходят в нейтраль;
-  * Watchdog: если процесс игры закрылся — нейтраль + (если задан --restart-exe)
+    все зажатые клавиши и кнопки мыши отпускаются, накопленное движение мыши сбрасывается;
+  * Watchdog: если процесс игры закрылся — ввод отпускается + (если задан --restart-exe)
     перезапуск игры с задержкой --restart-delay секунд.
 
 Установка:
-  pip install vgamepad websockets pywin32 psutil
-  (для vgamepad также нужен драйвер ViGEmBus: https://github.com/nefarius/ViGEmBus/releases)
+  pip install websockets pywin32 psutil
+  (драйвер ViGEmBus и пакет vgamepad больше не нужны)
 
 Примеры:
   python gamepad_guard.py --list-windows
@@ -42,6 +51,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
+from ctypes import wintypes
 import json
 import logging
 import subprocess
@@ -49,9 +60,8 @@ import sys
 import time
 from pathlib import Path
 
-# --- порог устаревания ввода: если пакетов нет дольше 300 мс — нейтраль ---
+# --- порог устаревания ввода: если пакетов нет дольше 300 мс — всё отпускаем ---
 STALE_SEC = 0.3
-NEUTRAL_AXES = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 log = logging.getLogger("gamepad_guard")
 
@@ -60,15 +70,7 @@ try:
     import win32gui
     import win32process
 except Exception as exc:  # pragma: no cover
-    print("Не установлены зависимости: pip install vgamepad websockets pywin32 psutil")
-    print("Ошибка:", exc)
-    sys.exit(1)
-
-try:
-    import vgamepad as vg
-except Exception as exc:  # pragma: no cover
-    print("Не удалось импортировать vgamepad.")
-    print("Установите: pip install vgamepad (и драйвер ViGEmBus с https://github.com/nefarius/ViGEmBus/releases)")
+    print("Не установлены зависимости: pip install websockets pywin32 psutil")
     print("Ошибка:", exc)
     sys.exit(1)
 
@@ -87,84 +89,228 @@ except Exception as exc:  # pragma: no cover
 
 
 # ----------------------------------------------------------------------------
-# Кнопки виртуального геймпада
+# Win32 SendInput: клавиатура (скан-коды) и мышь
 # ----------------------------------------------------------------------------
-_B = vg.XUSB_BUTTON
-BTN = {
-    "A": _B.XUSB_GAMEPAD_A,
-    "B": _B.XUSB_GAMEPAD_B,
-    "X": _B.XUSB_GAMEPAD_X,
-    "Y": _B.XUSB_GAMEPAD_Y,
-    "LB": _B.XUSB_GAMEPAD_LEFT_SHOULDER,
-    "RB": _B.XUSB_GAMEPAD_RIGHT_SHOULDER,
-    "LS": _B.XUSB_GAMEPAD_LEFT_THUMB,
-    "RS": _B.XUSB_GAMEPAD_RIGHT_THUMB,
-    "BACK": _B.XUSB_GAMEPAD_BACK,
-    "DPAD_UP": _B.XUSB_GAMEPAD_DPAD_UP,
-    "DPAD_DOWN": _B.XUSB_GAMEPAD_DPAD_DOWN,
-    "DPAD_LEFT": _B.XUSB_GAMEPAD_DPAD_LEFT,
-    "DPAD_RIGHT": _B.XUSB_GAMEPAD_DPAD_RIGHT,
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+ULONG_PTR = ctypes.c_size_t
+
+INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
+
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_EXTENDEDKEY = 0x0001
+KEYEVENTF_SCANCODE = 0x0008
+
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_XDOWN = 0x0080
+MOUSEEVENTF_XUP = 0x0100
+MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_NOCOALESCE = 0x2000   # не склеивать относительные перемещения
+XBUTTON1 = 0x0001
+XBUTTON2 = 0x0002
+WHEEL_DELTA = 120
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("union", _INPUTUNION)]
+
+
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wintypes.UINT
+
+
+# Физические скан-коды (set 1), соответствующие KeyboardEvent.code.
+# Раскладка на игровом ПК не важна: KeyW — всегда физическая клавиша W/Ц.
+def _build_key_scan() -> dict[str, tuple[int, bool]]:
+    table: dict[str, tuple[int, bool]] = {}
+    letters = "QWERTYUIOPASDFGHJKLZXCVBNM"
+    letter_scans = [
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
+        0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
+        0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32,
+    ]
+    for ch, sc in zip(letters, letter_scans):
+        table["Key" + ch] = (sc, False)
+    for i, sc in enumerate(range(0x02, 0x0C)):
+        table["Digit" + "1234567890"[i]] = (sc, False)
+    table.update({
+        "Minus": (0x0C, False), "Equal": (0x0D, False),
+        "Backspace": (0x0E, False), "Tab": (0x0F, False),
+        "BracketLeft": (0x1A, False), "BracketRight": (0x1B, False),
+        "Enter": (0x1C, False),
+        "Semicolon": (0x27, False), "Quote": (0x28, False), "Backquote": (0x29, False),
+        "ShiftLeft": (0x2A, False), "Backslash": (0x2B, False),
+        "Comma": (0x33, False), "Period": (0x34, False), "Slash": (0x35, False),
+        "ShiftRight": (0x36, False),
+        "Space": (0x39, False),
+        "Escape": (0x01, False),
+        "ArrowUp": (0x48, True), "ArrowDown": (0x50, True),
+        "ArrowLeft": (0x4B, True), "ArrowRight": (0x4D, True),
+    })
+    for i in range(12):
+        # F1..F10: 0x3B..0x44, F11: 0x57, F12: 0x58
+        table["F%d" % (i + 1)] = (0x3B + i if i < 10 else (0x57 if i == 10 else 0x58), False)
+    return table
+
+
+KEY_SCAN: dict[str, tuple[int, bool]] = _build_key_scan()
+
+# Кнопка мыши -> (флаг нажатия, флаг отпускания, XBUTTON для боковых)
+MOUSE_BTN: dict[str, tuple[int, int, int]] = {
+    "L": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
+    "R": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+    "M": (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
+    "X1": (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON1),
+    "X2": (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON2),
 }
-# Кнопки, которые НИКОГДА не нажимаются (защита от случайного закрытия игры)
-BLOCKED = {"START", "MENU", "GUIDE", "XBOX"}
-
-# Кнопки-«тревожные» для переназначения на случай, если игра всё же
-# закрывается другой комбинацией: см. BTN выше.
-
-# Триггеры (LT/RT) приходят как оси a[4], a[5].
 
 
-def clamp(v: float, lo: float, hi: float) -> float:
-    return lo if v < lo else hi if v > hi else v
+def _key_input(scan: int, extended: bool, up: bool) -> INPUT:
+    inp = INPUT()
+    inp.type = INPUT_KEYBOARD
+    flags = KEYEVENTF_SCANCODE
+    if extended:
+        flags |= KEYEVENTF_EXTENDEDKEY
+    if up:
+        flags |= KEYEVENTF_KEYUP
+    inp.union.ki = KEYBDINPUT(0, scan, flags, 0, 0)
+    return inp
+
+
+def _mouse_input(dx: int = 0, dy: int = 0, flags: int = 0, data: int = 0) -> INPUT:
+    inp = INPUT()
+    inp.type = INPUT_MOUSE
+    inp.union.mi = MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, 0)
+    return inp
 
 
 # ----------------------------------------------------------------------------
-# Обёртка над vgamepad
+# Обёртка над SendInput: применяет состояние «зажатые клавиши/кнопки + дельты»
 # ----------------------------------------------------------------------------
-class VirtualPad:
+class InputInjector:
+    """Подаёт клавиатуру и мышь в активное окно через Win32 SendInput."""
+
     def __init__(self) -> None:
-        try:
-            self.gp = vg.VX360Gamepad()
-        except Exception as exc:  # драйвер ViGEmBus не установлен и т.п.
-            raise RuntimeError(
-                "Не удалось создать виртуальный геймпад. "
-                "Установлен ли драйвер ViGEmBus? https://github.com/nefarius/ViGEmBus/releases"
-            ) from exc
-        self.pressed: set[str] = set()
-        self.last_axes: tuple[float, ...] = NEUTRAL_AXES
+        self.keys: set[str] = set()
+        self.buttons: set[str] = set()
+        self._last_send_warn = 0.0
+        self._warned_denied = False
 
-    def write(self, buttons: set[str], axes: tuple[float, ...]) -> bool:
+    def _send(self, inputs: list[INPUT]) -> None:
+        if not inputs:
+            return
+        arr = (INPUT * len(inputs))(*inputs)
+        sent = user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+        if sent != len(inputs):
+            err = ctypes.get_last_error()
+            now = time.monotonic()
+            if not self._warned_denied or now - self._last_send_warn > 10.0:
+                self._warned_denied = True
+                self._last_send_warn = now
+                log.warning(
+                    "SendInput: отправлено %d из %d (ошибка %s). "
+                    "Если игра запущена от администратора — запустите guard тоже от администратора.",
+                    sent, len(inputs), err,
+                )
+
+    def apply(self, keys: set[str], buttons: set[str], dx: float, dy: float, wheel: float) -> bool:
         """Применить состояние. Возвращает True, если что-то изменилось."""
-        b = {x for x in buttons if x in BTN}  # заодно отсекает START/MENU/GUIDE
-        lx, ly, rx, ry, lt, rt = (clamp(float(v), -1.0, 1.0) for v in axes)
-        axes6 = (lx, ly, rx, ry, clamp(lt, 0.0, 1.0), clamp(rt, 0.0, 1.0))
+        keys = {k for k in keys if k in KEY_SCAN}
+        buttons = {b for b in buttons if b in MOUSE_BTN}
+        changed = False
 
-        if b == self.pressed and axes6 == self.last_axes:
-            return False
+        key_inputs: list[INPUT] = []
+        for name in sorted(self.keys - keys):
+            scan, ext = KEY_SCAN[name]
+            key_inputs.append(_key_input(scan, ext, True))
+            changed = True
+        for name in sorted(keys - self.keys):
+            scan, ext = KEY_SCAN[name]
+            key_inputs.append(_key_input(scan, ext, False))
+            changed = True
+        self._send(key_inputs)
+        self.keys = keys
 
-        for name in self.pressed - b:
-            self.gp.release_button(BTN[name])
-        for name in b - self.pressed:
-            self.gp.press_button(BTN[name])
-        self.pressed = b
+        btn_inputs: list[INPUT] = []
+        for name in sorted(self.buttons - buttons):
+            _d, up, xb = MOUSE_BTN[name]
+            btn_inputs.append(_mouse_input(0, 0, up, xb))
+            changed = True
+        for name in sorted(buttons - self.buttons):
+            down, _u, xb = MOUSE_BTN[name]
+            btn_inputs.append(_mouse_input(0, 0, down, xb))
+            changed = True
+        self._send(btn_inputs)
+        self.buttons = buttons
 
-        # vgamepad (ViGEm) принимает ТОЛЬКО int: стики -32768..32767, триггеры 0..255.
-        # float из WebRTC-пакетов раньше приводил к TypeError в обработчике и обрыву связи.
-        axis = lambda v: int(round(clamp(v, -1.0, 1.0) * 32767))
-        self.gp.left_joystick(axis(axes6[0]), axis(axes6[1]))
-        self.gp.right_joystick(axis(axes6[2]), axis(axes6[3]))
-        self.gp.left_trigger(int(round(axes6[4] * 255)))
-        self.gp.right_trigger(int(round(axes6[5] * 255)))
-        self.gp.update()
-        self.last_axes = axes6
-        return True
+        mdx, mdy = int(round(dx)), int(round(dy))
+        if mdx or mdy:
+            self._send([_mouse_input(mdx, mdy, MOUSEEVENTF_MOVE | MOUSEEVENTF_NOCOALESCE)])
+            changed = True
 
-    def neutral(self) -> bool:
-        return self.write(set(), NEUTRAL_AXES)
+        notches = int(round(wheel))
+        if notches:
+            notches = max(-10, min(10, notches))
+            self._send([_mouse_input(0, 0, MOUSEEVENTF_WHEEL, notches * WHEEL_DELTA)])
+            changed = True
 
-    @property
-    def is_neutral(self) -> bool:
-        return not self.pressed and self.last_axes == NEUTRAL_AXES
+        return changed
+
+    def release_all(self) -> bool:
+        """Отпустить все зажатые клавиши и кнопки мыши (движение не шлём)."""
+        inputs: list[INPUT] = []
+        for name in sorted(self.keys):
+            scan, ext = KEY_SCAN.get(name, (0, False))
+            if scan:
+                inputs.append(_key_input(scan, ext, True))
+        for name in sorted(self.buttons):
+            spec = MOUSE_BTN.get(name)
+            if spec:
+                inputs.append(_mouse_input(0, 0, spec[1], spec[2]))
+        was_pressed = bool(inputs)
+        self._send(inputs)
+        self.keys.clear()
+        self.buttons.clear()
+        return was_pressed
 
 
 # ----------------------------------------------------------------------------
@@ -245,13 +391,23 @@ class GameTarget:
 
 
 # ----------------------------------------------------------------------------
-# Сервер: WebSocket -> VirtualPad
+# Сервер: WebSocket -> InputInjector
 # ----------------------------------------------------------------------------
+def _clamp_num(value, limit: float) -> float:
+    try:
+        n = float(value)
+    except Exception:
+        return 0.0
+    if n != n or n in (float("inf"), float("-inf")):
+        return 0.0
+    return max(-limit, min(limit, n))
+
+
 class GuardServer:
-    def __init__(self, pad: VirtualPad, target: GameTarget, port: int,
+    def __init__(self, injector: InputInjector, target: GameTarget, port: int,
                  chrome_path: str | None = None, screen_title: str = "Screen 1",
                  game_title: str | None = None) -> None:
-        self.pad = pad
+        self.injector = injector
         self.target = target
         self.port = port
         self.chrome_path = chrome_path
@@ -260,11 +416,13 @@ class GuardServer:
         self.cap_mode: str | None = None   # последний режим захвата после recapture
         self.recapturing = False
         self.active_ws = None
-        self.pending_buttons: set[str] = set()
-        self.pending_axes: tuple[float, ...] = NEUTRAL_AXES
+        self.pending_keys: set[str] = set()
+        self.pending_mouse: set[str] = set()
+        self.pending_dx = 0.0
+        self.pending_dy = 0.0
+        self.pending_wheel = 0.0
         self.last_msg = 0.0
         self.last_state_ok: bool | None = None
-        self.warned_blocked = False
 
     # --- входящие сообщения ------------------------------------------------
     async def _send(self, ws, obj: dict) -> None:
@@ -295,25 +453,30 @@ class GuardServer:
         if t != "in":
             return
 
-        raw_buttons = msg.get("b")
-        if not isinstance(raw_buttons, list):
-            raw_buttons = []
-        names = {str(x).upper() for x in raw_buttons[:32]}
+        raw_keys = msg.get("k")
+        if not isinstance(raw_keys, list):
+            raw_keys = []
+        keys: set[str] = set()
+        for x in raw_keys[:32]:
+            name = str(x)
+            if name in KEY_SCAN:
+                keys.add(name)
 
-        if names & BLOCKED and not self.warned_blocked:
-            self.warned_blocked = True
-            log.info("Заблокирована попытка нажать %s (START/MENU/GUIDE всегда игнорируются)", names & BLOCKED)
+        raw_mb = msg.get("mb")
+        if not isinstance(raw_mb, list):
+            raw_mb = []
+        buttons = {str(x) for x in raw_mb[:5] if str(x) in MOUSE_BTN}
 
-        raw_axes = msg.get("a")
-        if not isinstance(raw_axes, list) or len(raw_axes) < 6:
-            raw_axes = [0.0] * 6
-        try:
-            axes = tuple(float(raw_axes[i]) for i in range(6))
-        except Exception:
-            axes = NEUTRAL_AXES
+        dx = _clamp_num(msg.get("mdx"), 1000.0)
+        dy = _clamp_num(msg.get("mdy"), 1000.0)
+        wheel = _clamp_num(msg.get("w"), 10.0)
 
-        self.pending_buttons = names
-        self.pending_axes = axes  # type: ignore[assignment]
+        self.pending_keys = keys
+        self.pending_mouse = buttons
+        # движение мыши копится между тиками apply_loop (60 Гц), чтобы не терять мелкие сдвиги
+        self.pending_dx = max(-4000.0, min(4000.0, self.pending_dx + dx))
+        self.pending_dy = max(-4000.0, min(4000.0, self.pending_dy + dy))
+        self.pending_wheel = max(-20.0, min(20.0, self.pending_wheel + wheel))
         self.last_msg = time.monotonic()
 
     # --- websocket handler -------------------------------------------------
@@ -342,12 +505,13 @@ class GuardServer:
             if self.active_ws is ws:
                 self.active_ws = None
                 self.last_msg = 0.0
-                self.pending_buttons = set()
-                self.pending_axes = NEUTRAL_AXES
-                # сброс кнопок немедленно при обрыве связи
-                self.pad.neutral()
+                self.pending_keys = set()
+                self.pending_mouse = set()
+                self.pending_dx = self.pending_dy = self.pending_wheel = 0.0
+                # отпускаем всё немедленно при обрыве связи
+                self.injector.release_all()
                 self.last_state_ok = False
-                log.info("host.html отключился — геймпад сброшен в нейтраль")
+                log.info("host.html отключился — клавиши и мышь отпущены")
 
     # --- перезапуск Chrome с другим источником захвата ----------------------
     def _find_host_chrome(self):
@@ -441,10 +605,19 @@ class GuardServer:
             fresh = ws_ok and (now - self.last_msg) <= STALE_SEC
 
             if fresh and focused:
-                self.pad.write(self.pending_buttons, self.pending_axes)
+                self.injector.apply(
+                    self.pending_keys, self.pending_mouse,
+                    self.pending_dx, self.pending_dy, self.pending_wheel,
+                )
+                self.pending_dx = self.pending_dy = self.pending_wheel = 0.0
                 ok = True
             else:
-                self.pad.neutral()
+                # движение мыши и колесо, накопленные без фокуса/связи, не применяем
+                self.pending_dx = self.pending_dy = self.pending_wheel = 0.0
+                if not fresh:
+                    self.pending_keys = set()
+                    self.pending_mouse = set()
+                self.injector.release_all()
                 ok = False
 
             if ok != self.last_state_ok:
@@ -452,11 +625,11 @@ class GuardServer:
                 if ok:
                     log.info("Ввод активен")
                 elif ws_ok and not fresh:
-                    log.info("Ввод устарел (>%.0f мс) — нейтраль", STALE_SEC * 1000)
+                    log.info("Ввод устарел (>%.0f мс) — клавиши и мышь отпущены", STALE_SEC * 1000)
                 elif ws_ok and not focused:
-                    log.info("Окно игры не в фокусе — ввод игнорируется (нейтраль)")
+                    log.info("Окно игры не в фокусе — ввод игнорируется (всё отпущено)")
                 elif not ws_ok:
-                    log.info("Нет подключения host.html — нейтраль")
+                    log.info("Нет подключения host.html — ввод отпущен")
 
             await asyncio.sleep(1 / 60)
 
@@ -477,10 +650,10 @@ class GuardServer:
                     log.info("Игра запущена")
                 else:
                     log.warning("Процесс игры не найден")
-                    self.pad.neutral()
+                    self.injector.release_all()
 
             if not running:
-                self.pad.neutral()
+                self.injector.release_all()
                 now = time.monotonic()
                 if restart_exe and now >= next_restart:
                     next_restart = now + max(1.0, restart_delay)
@@ -491,9 +664,6 @@ class GuardServer:
                         log.warning("Watchdog: перезапуск игры: %s", " ".join(cmd))
                     except Exception as exc:  # noqa: BLE001
                         log.error("Watchdog: не удалось перезапустить игру: %s", exc)
-                elif not restart_exe and was_running is False:
-                    # предупреждаем один раз (was_running уже False, чтобы не спамить)
-                    pass
             await asyncio.sleep(1.0)
 
 
@@ -501,7 +671,9 @@ class GuardServer:
 # main
 # ----------------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="WebSocket -> виртуальный Xbox 360 геймпад с защитой ввода")
+    p = argparse.ArgumentParser(
+        description="WebSocket -> клавиатура и мышь Windows (SendInput) с защитой ввода"
+    )
     p.add_argument("--port", type=int, default=9000, help="порт WebSocket (по умолчанию 9000; слушает только 127.0.0.1)")
     p.add_argument("--game-process", default=None, help="имя/часть имени процесса игры, напр. eldenring.exe")
     p.add_argument("--game-title", default=None, help="часть заголовка окна игры, напр. \"Elden Ring\"")
@@ -535,19 +707,11 @@ async def run(args: argparse.Namespace) -> None:
         else:
             log.error("Не удалось определить активное окно. Укажите --game-process или --game-title (см. --list-windows).")
             return
-    elif game_process and not game_process.lower().endswith(".exe"):
-        # оставляем как есть: сравнение по подстроке
-        pass
 
     target = GameTarget(game_process, game_title, require_focus=not args.no_focus)
+    injector = InputInjector()
 
-    try:
-        pad = VirtualPad()
-    except RuntimeError as exc:
-        log.error("%s", exc)
-        return
-
-    server = GuardServer(pad, target, args.port,
+    server = GuardServer(injector, target, args.port,
                          chrome_path=args.chrome_path, screen_title=args.screen_title,
                          game_title=args.game_title)
 
@@ -558,7 +722,9 @@ async def run(args: argparse.Namespace) -> None:
         log.warning("Сейчас процесс игры не найден (Watchdog будет следить за ним)")
     if args.restart_exe:
         log.info("Watchdog: перезапуск %s (задержка %.0f с)", args.restart_exe, args.restart_delay)
-    log.info("START/MENU/GUIDE заблокированы. Обрыв связи/потеря фокуса/тишина >300 мс -> нейтраль.")
+    log.info("Ввод: клавиатура (скан-коды) + мышь (SendInput), без эмуляции геймпада. "
+             "Alt/Ctrl/Win/неизвестные клавиши не передаются.")
+    log.info("Обрыв связи/потеря фокуса/тишина >300 мс -> клавиши и кнопки мыши отпускаются.")
     log.info("Смена источника захвата (recapture): экран=%r, chrome=%s",
              args.screen_title, args.chrome_path or "авто (из командной строки процесса)")
 
@@ -573,7 +739,7 @@ async def run(args: argparse.Namespace) -> None:
     finally:
         for t in tasks:
             t.cancel()
-        pad.neutral()
+        injector.release_all()
 
 
 def main() -> None:
