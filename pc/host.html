@@ -363,8 +363,8 @@ function loadSettings() {
   if (Number.isFinite(a) && a >= 0 && localStorage.getItem('pq_afkSec') !== null) afkMs = Math.min(600, a) * 1000;
   $('turnInput').value = Math.round(turnMs / 60000);
   $('afkInput').value = Math.round(afkMs / 1000);
-  // Адрес сайта игроков по умолчанию (Netlify). Можно переопределить через ?player=… или полем в интерфейсе.
-  const DEFAULT_PLAYER_BASE = 'https://keksplay.netlify.app/';
+  // Адрес сайта игроков по умолчанию (Netlify, резервный Trystero-клиент). Можно переопределить через ?player=… или полем в интерфейсе.
+  const DEFAULT_PLAYER_BASE = 'https://keksplay.netlify.app/legacy.html';
   const base = qs.get('player') || localStorage.getItem('pq_playerBase') || DEFAULT_PLAYER_BASE;
   $('playerBaseInput').value = base;
   updatePlayerLink();
