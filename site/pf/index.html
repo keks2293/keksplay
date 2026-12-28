@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en" class="dark">
+<script type="module" crossorigin src="./assets/index-CqsRAg2u.js"></script>
+<link rel="modulepreload" crossorigin href="./assets/react-dom-D1oeUDqX.js">
+<link rel="stylesheet" crossorigin href="./assets/index-DyKVud3W.css">
+
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0b0d">
+<title>punktfunk</title>
+<link rel="icon" href="./favicon.svg" type="image/svg+xml">
+
+<!--
+  Two canvases, from day one. Video goes on the lower one, the Skia console on the upper one with
+  alpha, and CSS composites them. It is the layout HDR needs and, more importantly, the reason
+  swapping WebGL2 for WebGPU touches only the LOWER canvas and one TypeScript file.
+
+  The interface itself is not in here: `app.ts` builds it, so the same client can wear the
+  web-native shell or the gamepad console (`?ui=console`) without two copies of this markup.
+  Neither is the appearance — that is `src/styles.css`, imported by the shell that uses it.
+
+  `class="dark"` is what @unom/ui's `dark:` variants key on. The client has no light theme to
+  toggle to, so it is pinned here rather than switched anywhere.
+-->
+
+<!--
+  The one rule that has to hold before the module loads. Everything else about the look is in
+  `src/styles.css`, but the ground is not optional: a stylesheet reached through a module graph
+  arrives a frame or two late, and the default white page in that gap is a flash in a dark room
+  with a game about to start on it.
+-->
+<style>html,body{background:#0b0b0d;height:100%;margin:0;overflow:hidden}</style>
+
+<div id="pf-stack">
+  <canvas id="pf-video"></canvas>
+  <canvas id="pf-ui"></canvas>
+</div>
+
+<!-- No wasm here: `@punktfunk/stream` loads its module on `Engine.create()`, not before. -->
+</html>
