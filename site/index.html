@@ -3,9 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Играем — MoonlightWeb</title>
+<title>gta 6 — Moonlight Web Stream</title>
 <meta name="robots" content="noindex">
-<meta http-equiv="refresh" content="0; url=https://stream.moonlightweb.top/afh0t0246be8kgn90nynfyw8mm">
 <link rel="icon" href="icon.svg" type="image/svg+xml" sizes="any">
 <meta name="theme-color" content="#0d1117">
 <style>
@@ -23,11 +22,6 @@
     box-shadow: 0 12px 40px rgba(0,0,0,.35);
   }
   .logo { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin-bottom: 14px; }
-  .spinner {
-    width: 44px; height: 44px; margin: 6px auto 18px; border-radius: 50%;
-    border: 4px solid rgba(59,130,246,.2); border-top-color: var(--accent); animation: spin .9s linear infinite;
-  }
-  @keyframes spin { to { transform: rotate(360deg); } }
   h1 { font-size: 20px; margin: 0 0 8px; }
   p { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
   a.btn {
@@ -36,21 +30,16 @@
     border-radius: 10px; padding: 11px 20px;
   }
   .hint { margin: 16px 0 0; font-size: 12px; color: var(--muted); }
-  .pin { color: var(--text); font-weight: 600; }
+  code { color: var(--text); background: #0d1117; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
 </style>
 </head>
 <body>
   <main class="card">
-    <div class="logo">MoonlightWeb</div>
-    <div class="spinner" aria-hidden="true"></div>
-    <h1>Подключаемся к игровому ПК…</h1>
-    <p>Сейчас откроется страница входа MoonlightWeb. Введите своё имя и <span class="pin">PIN</span>, который показывает хост.</p>
-    <p><a class="btn" href="https://stream.moonlightweb.top/afh0t0246be8kgn90nynfyw8mm">Открыть вручную</a></p>
-    <p class="hint">Если страница не открылась автоматически — нажмите кнопку выше.</p>
+    <div class="logo">Moonlight Web Stream</div>
+    <h1>gta 6</h1>
+    <p>Стрим через браузер. PIN и логин не требуются.</p>
+    <p><a class="btn" href="http://127.0.0.1:8080/">Открыть стрим</a></p>
+    <p class="hint">Сейчас сервер доступен только на этом ПК: <code>http://127.0.0.1:8080/</code></p>
   </main>
-  <script>
-    // Мгновенный переход; ссылка выше и meta refresh — запасные варианты.
-    location.replace('https://stream.moonlightweb.top/afh0t0246be8kgn90nynfyw8mm');
-  </script>
 </body>
 </html>
