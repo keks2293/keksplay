@@ -1,1 +1,92 @@
-<!doctype html><html lang=en class=notranslate><head><meta charset=UTF-8><meta name=google content=notranslate><title>Moonlight</title><link rel=icon href=resources/moonlight.svg sizes=any type=image/svg+xml><script src=./config.js></script><meta name=mobile-web-app-capable content=yes><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no"><meta name=description content="Moonlight Web for game streaming with your pc"><link rel=manifest href=manifest.json crossorigin=use-credentials><meta name=apple-mobile-web-app-capable content=yes><meta name=apple-mobile-web-app-title content="Moonlight Web"><meta name=apple-mobile-web-app-status-bar-style content=black-translucent><script>try{const e=localStorage.getItem("mlSettings"),t=e?JSON.parse(e):null,n=!t||"zh-CN"!==t.language&&"zh"!==t.language&&"zh_CN"!==t.language?"en":"zh-CN";document.documentElement.lang=n,document.documentElement.translate=!1,document.documentElement.classList.add("notranslate")}catch(e){}</script><link rel=icon href=moonlight.svg></head><body><div id=modal-overlay class="modal-background modal-disabled"><div id=modal-parent class=modal-content></div></div><div id=context-menu class="context-menu-background context-menu-disabled"></div><div id=notification-list></div><div id=root class=root></div><script src=mqtt-shim.js></script><script src=index.js></script></body></html>
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>gta 6 — очередь</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="icon.svg" type="image/svg+xml" sizes="any">
+<meta name="theme-color" content="#0d1117">
+<style>
+  :root { --bg: #0d1117; --panel: #161b22; --line: #2b3441; --text: #e6edf3; --muted: #8b949e; --accent: #3b82f6; --warn: #f0b429; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: radial-gradient(1000px 560px at 50% -10%, #14243c 0%, var(--bg) 60%) no-repeat, var(--bg);
+    color: var(--text); font: 15px/1.5 system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+    min-height: 100vh; display: grid; place-items: center; padding: 20px;
+  }
+  .card {
+    width: 100%; max-width: 460px; text-align: center;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 26px 24px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.35);
+  }
+  .logo { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  .sub { margin: 0 0 18px; color: var(--muted); font-size: 14px; }
+  .status {
+    background: #0d1117; border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; margin-bottom: 18px; font-size: 14px; text-align: left;
+  }
+  .status .row { display: flex; justify-content: space-between; gap: 10px; }
+  .status .row + .row { margin-top: 6px; }
+  .status .k { color: var(--muted); }
+  .status .v { font-weight: 650; font-variant-numeric: tabular-nums; }
+  .turn { color: var(--warn); }
+  .btn, button {
+    display: inline-block; width: 100%; text-decoration: none; cursor: pointer;
+    color: #fff; font: inherit; font-weight: 650;
+    background: linear-gradient(180deg, #3b82f6, #2563eb); border: 1px solid var(--accent);
+    border-radius: 10px; padding: 11px 18px;
+  }
+  .btn:hover, button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .45; cursor: default; filter: none; }
+  .ghost {
+    background: transparent; border: 1px solid var(--line); color: var(--text);
+    margin-top: 10px; font-weight: 500;
+  }
+  .divider { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; margin: 18px 0 14px; }
+  .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .pw-row { display: flex; gap: 8px; }
+  input[type=password] {
+    flex: 1; min-width: 0; background: #0d1117; color: var(--text);
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit;
+  }
+  .pw-btn { width: auto; white-space: nowrap; }
+  .err { color: #f87171; font-size: 13px; min-height: 20px; margin: 8px 0 0; }
+  .hint { margin: 16px 0 0; font-size: 12px; color: var(--muted); }
+  code { color: var(--text); background: #0d1117; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo">Moonlight Web Stream</div>
+    <h1>gta 6</h1>
+    <p class="sub">Играйте в браузере. Очередь и таймер — для всех, кроме пароля.</p>
+
+    <div class="status" id="statusBox">
+      <div class="row"><span class="k">Сейчас играет</span><span class="v" id="stActive">—</span></div>
+      <div class="row"><span class="k">Осталось хода / AFK</span><span class="v turn" id="stTimers">—</span></div>
+      <div class="row"><span class="k">В очереди</span><span class="v" id="stQueue">—</span></div>
+      <div class="row"><span class="k">Ваша позиция</span><span class="v" id="stPos">—</span></div>
+    </div>
+
+    <button id="joinBtn">Встать в очередь</button>
+    <button id="leaveBtn" class="ghost hidden">Выйти из очереди</button>
+    <button id="skipBtn" class="ghost hidden">Завершить мой ход</button>
+
+    <div class="divider">или без очереди и без таймера</div>
+    <div class="pw-row">
+      <input id="pwInput" type="password" placeholder="Пароль" autocomplete="off">
+      <button id="pwBtn" class="pw-btn">Подключиться</button>
+    </div>
+    <p class="err" id="err"></p>
+    <p class="hint">Ход <code>15 мин</code>, AFK <code>60 с</code>. Пароль даёт вход вне очереди без ограничения времени.</p>
+  </main>
+
+  <script src="./config.js"></script>
+  <script src="mqtt-shim.js"></script>
+  <script src="queue.js"></script>
+</body>
+</html>

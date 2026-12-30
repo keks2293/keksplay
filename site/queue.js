@@ -1,0 +1,125 @@
+/* Очередь Moonlight Web Stream поверх MQTT-моста (без туннеля). */
+(function () {
+  "use strict";
+
+  var HOST_ID = 1317501;
+  var APP_ID = 440826791;
+  var KEY = "mwsClientId";
+
+  var id = localStorage.getItem(KEY);
+  if (!id) {
+    var a = new Uint8Array(6);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(a);
+    else for (var i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256);
+    id = "p-" + Array.from(a, function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+    localStorage.setItem(KEY, id);
+  }
+
+  var $ = function (el) { return document.getElementById(el); };
+  var launching = false;
+
+  function api(path, method, body) {
+    return fetch("/api/queue/" + path, {
+      method: method || "GET",
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    }).then(function (r) {
+      return r.json().then(function (j) { return { status: r.status, data: j }; });
+    });
+  }
+
+  function fmt(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+  }
+
+  function short(id) {
+    return id && id.length > 12 ? id.slice(0, 10) + "…" : (id || "—");
+  }
+
+  function openStream(token) {
+    if (launching) return;
+    launching = true;
+    window.location.href =
+      "stream.html?hostId=" + HOST_ID + "&appId=" + APP_ID + "&token=" + encodeURIComponent(token);
+  }
+
+  function render(st) {
+    if (st.myToken && (st.myRole === "active" || st.myRole === "vip")) {
+      $("statusBox").innerHTML =
+        '<div class="row"><span class="k">Доступ</span><span class="v turn">Разрешён</span></div>' +
+        '<div class="row"><span class="k">Режим</span><span class="v">' +
+        (st.myRole === "vip" ? "По паролю, без таймера" : "Ваш ход") + "</span></div>";
+      $("joinBtn").disabled = true;
+      $("leaveBtn").classList.add("hidden");
+      $("skipBtn").classList.add("hidden");
+      openStream(st.myToken);
+      return;
+    }
+
+    $("stActive").textContent = st.vipActive
+      ? "VIP (по паролю)"
+      : st.active
+      ? short(st.active.id)
+      : "никто — свободно";
+    $("stTimers").textContent = st.vipActive
+      ? "без таймера"
+      : st.active
+      ? fmt(st.active.remainingSec) + " / AFK " + fmt(st.active.afkRemainingSec)
+      : "—";
+    $("stQueue").textContent = String(st.queue.length);
+    $("stPos").textContent = st.position > 0 ? "№" + st.position : "не в очереди";
+
+    var queued = st.myRole === "queued";
+    $("joinBtn").disabled = queued;
+    $("joinBtn").textContent = queued ? "Вы в очереди" : "Встать в очередь";
+    $("leaveBtn").classList.toggle("hidden", !queued);
+    $("skipBtn").classList.add("hidden");
+  }
+
+  function refresh() {
+    return api("state?id=" + encodeURIComponent(id), "GET").then(function (res) {
+      if (res.status === 200) render(res.data);
+    }).catch(function () {
+      $("err").textContent = "Нет связи с ПК. Проверьте, запущен ли мост (pc/start-bridge.cmd).";
+    });
+  }
+
+  $("joinBtn").addEventListener("click", function () {
+    $("err").textContent = "";
+    api("join", "POST", { id: id }).then(function (res) {
+      if (res.status === 200) render(res.data);
+    });
+  });
+
+  $("leaveBtn").addEventListener("click", function () {
+    $("err").textContent = "";
+    api("leave", "POST", { id: id }).then(function () { refresh(); });
+  });
+
+  $("skipBtn").addEventListener("click", function () {
+    api("skip", "POST", { id: id }).then(function () { refresh(); });
+  });
+
+  $("pwBtn").addEventListener("click", function () {
+    var pw = $("pwInput").value;
+    $("err").textContent = "";
+    api("password", "POST", { id: id, password: pw }).then(function (res) {
+      if (res.status === 200) {
+        $("pwInput").value = "";
+        render(res.data);
+      } else {
+        $("err").textContent = res.data && res.data.error ? res.data.error : "Неверный пароль";
+      }
+    });
+  });
+
+  $("pwInput").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") $("pwBtn").click();
+  });
+
+  refresh();
+  setInterval(refresh, 2000);
+})();
