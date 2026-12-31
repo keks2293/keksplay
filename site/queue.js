@@ -46,6 +46,18 @@
       "stream.html?hostId=" + HOST_ID + "&appId=" + APP_ID + "&token=" + encodeURIComponent(token);
   }
 
+  function closeAdmin() {
+    $("adminModal").classList.add("hidden");
+    $("err").textContent = "";
+    $("pwInput").value = "";
+  }
+
+  function openAdmin() {
+    $("adminModal").classList.remove("hidden");
+    $("err").textContent = "";
+    setTimeout(function () { $("pwInput").focus(); }, 30);
+  }
+
   function render(st) {
     if (st.myToken && (st.myRole === "active" || st.myRole === "vip")) {
       $("statusBox").innerHTML =
@@ -54,7 +66,6 @@
         (st.myRole === "vip" ? "По паролю, без таймера" : "Ваш ход") + "</span></div>";
       $("joinBtn").disabled = true;
       $("leaveBtn").classList.add("hidden");
-      $("skipBtn").classList.add("hidden");
       openStream(st.myToken);
       return;
     }
@@ -76,36 +87,47 @@
     $("joinBtn").disabled = queued;
     $("joinBtn").textContent = queued ? "Вы в очереди" : "Встать в очередь";
     $("leaveBtn").classList.toggle("hidden", !queued);
-    $("skipBtn").classList.add("hidden");
   }
 
   function refresh() {
     return api("state?id=" + encodeURIComponent(id), "GET").then(function (res) {
-      if (res.status === 200) render(res.data);
+      if (res.status === 200) {
+        $("netErr").textContent = "";
+        render(res.data);
+      }
     }).catch(function () {
-      $("err").textContent = "Нет связи с ПК. Проверьте, запущен ли мост (pc/start-bridge.cmd).";
+      $("netErr").textContent = "Нет связи с ПК. Проверьте, запущен ли мост (pc/start-bridge.cmd).";
     });
   }
 
   $("joinBtn").addEventListener("click", function () {
-    $("err").textContent = "";
+    $("netErr").textContent = "";
     api("join", "POST", { id: id }).then(function (res) {
       if (res.status === 200) render(res.data);
     });
   });
 
   $("leaveBtn").addEventListener("click", function () {
-    $("err").textContent = "";
+    $("netErr").textContent = "";
     api("leave", "POST", { id: id }).then(function () { refresh(); });
   });
 
-  $("skipBtn").addEventListener("click", function () {
-    api("skip", "POST", { id: id }).then(function () { refresh(); });
+  $("adminBtn").addEventListener("click", openAdmin);
+  $("pwCancel").addEventListener("click", closeAdmin);
+  $("adminModal").addEventListener("click", function (e) {
+    if (e.target === $("adminModal")) closeAdmin();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && !$("adminModal").classList.contains("hidden")) closeAdmin();
   });
 
   $("pwBtn").addEventListener("click", function () {
     var pw = $("pwInput").value;
     $("err").textContent = "";
+    if (!pw) {
+      $("err").textContent = "Введите пароль";
+      return;
+    }
     api("password", "POST", { id: id, password: pw }).then(function (res) {
       if (res.status === 200) {
         $("pwInput").value = "";
@@ -113,6 +135,8 @@
       } else {
         $("err").textContent = res.data && res.data.error ? res.data.error : "Неверный пароль";
       }
+    }).catch(function () {
+      $("err").textContent = "Нет связи с ПК";
     });
   });
 
