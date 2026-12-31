@@ -347,6 +347,8 @@ async function handleQueueApi(msg) {
       return { status: 401, body: { error: "Неверный пароль" } };
     }
     const vipId = id || "vip-" + randomBytes(4).toString("hex");
+    const qi = queue.indexOf(vipId);
+    if (qi >= 0) queue.splice(qi, 1);
     if (active) {
       if (!queue.includes(active.id)) queue.push(active.id);
       active = null;
