@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Выбор приложения — gta 6</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="icon.svg" type="image/svg+xml" sizes="any">
+<meta name="theme-color" content="#0d1117">
+<style>
+  :root { --bg: #0d1117; --panel: #161b22; --line: #2b3441; --text: #e6edf3; --muted: #8b949e; --accent: #3b82f6; --warn: #f0b429; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: radial-gradient(1000px 560px at 50% -10%, #14243c 0%, var(--bg) 60%) no-repeat, var(--bg);
+    color: var(--text); font: 15px/1.5 system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+    min-height: 100vh; padding: 26px 18px 40px;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 6px; }
+  h1 { font-size: 22px; margin: 0; }
+  .badge {
+    display: inline-block; font-size: 12px; font-weight: 650; color: var(--warn);
+    border: 1px solid rgba(240, 180, 41, .45); background: rgba(240, 180, 41, .08);
+    border-radius: 999px; padding: 3px 10px; margin-left: 8px; vertical-align: middle;
+  }
+  .sub { color: var(--muted); margin: 4px 0 18px; font-size: 14px; }
+  button {
+    cursor: pointer; color: var(--text); font: inherit; font-weight: 600;
+    background: transparent; border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px;
+  }
+  button:hover { border-color: var(--accent); }
+  .app-grid {
+    list-style: none; padding: 0; margin: 0;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 16px;
+  }
+  .app-card {
+    display: block; text-decoration: none; color: var(--text);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    overflow: hidden; box-shadow: 0 8px 26px rgba(0, 0, 0, .28);
+    transition: transform .12s ease, border-color .12s ease;
+  }
+  .app-card:hover { transform: translateY(-2px); border-color: var(--accent); }
+  .app-thumb {
+    width: 100%; aspect-ratio: 16 / 9; background: #0d1117 center/cover no-repeat;
+    display: grid; place-items: center; color: var(--muted); font-size: 30px;
+  }
+  .app-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .app-name { padding: 11px 13px; font-weight: 650; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .state { color: var(--muted); font-size: 14px; margin: 18px 0; }
+</style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="top">
+      <h1>Выберите приложение <span class="badge">VIP · без очереди и таймера</span></h1>
+      <button id="exitVip">Выйти из VIP</button>
+    </div>
+    <p class="sub">Вход по паролю: любое приложение из списка, время не ограничено.</p>
+    <p class="state" id="state">Загрузка…</p>
+    <ul class="app-grid" id="apps"></ul>
+  </main>
+
+  <script src="./config.js"></script>
+  <script src="mqtt-shim.js"></script>
+  <script src="apps.js"></script>
+</body>
+</html>

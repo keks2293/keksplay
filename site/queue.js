@@ -46,6 +46,12 @@
       "stream.html?hostId=" + HOST_ID + "&appId=" + APP_ID + "&token=" + encodeURIComponent(token);
   }
 
+  function openAppPicker(token) {
+    if (launching) return;
+    launching = true;
+    window.location.href = "apps.html?token=" + encodeURIComponent(token);
+  }
+
   function closeAdmin() {
     $("adminModal").classList.add("hidden");
     $("err").textContent = "";
@@ -66,7 +72,8 @@
         (st.myRole === "vip" ? "По паролю, без таймера" : "Ваш ход") + "</span></div>";
       $("joinBtn").disabled = true;
       $("leaveBtn").classList.add("hidden");
-      openStream(st.myToken);
+      if (st.myRole === "vip") openAppPicker(st.myToken);
+      else openStream(st.myToken);
       return;
     }
 
@@ -113,6 +120,7 @@
   });
 
   $("adminBtn").addEventListener("click", openAdmin);
+  $("vipBtn").addEventListener("click", openAdmin);
   $("pwCancel").addEventListener("click", closeAdmin);
   $("adminModal").addEventListener("click", function (e) {
     if (e.target === $("adminModal")) closeAdmin();
