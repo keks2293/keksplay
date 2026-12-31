@@ -1,1 +1,126 @@
-<!doctype html><html lang=en class="stream notranslate"><head><meta charset=UTF-8><meta name=google content=notranslate><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,interactive-widgets=overlays-content"><title>Stream</title><link rel=icon href=resources/moonlight.svg sizes=any type=image/svg+xml><script src=./config.js></script><script>try{const e=localStorage.getItem("mlSettings"),t=e?JSON.parse(e):null,n=!t||"zh-CN"!==t.language&&"zh"!==t.language&&"zh_CN"!==t.language?"en":"zh-CN";document.documentElement.lang=n,document.documentElement.translate=!1,document.documentElement.classList.add("notranslate")}catch(e){}</script><link rel=icon href=moonlight.svg></head><body class=stream><div id=modal-overlay class="modal-background modal-disabled"><div id=modal-parent class=modal-content></div></div><div class="sidebar-overlay prevent-start-transition" id=sidebar-root><div class="sidebar-background prevent-start-transition"><button id=sidebar-button class=sidebar-button><div class="sidebar-button-image prevent-start-transition"></div></button><div id=sidebar-parent class=sidebar-content></div></div></div><div id=notification-list></div><div id=input tabindex=0></div><div id=root></div><script src=mqtt-shim.js></script><script>(function(){var q=new URLSearchParams(location.search),t=q.get("token"),id=localStorage.getItem("mwsClientId"),last=0,bad=0;function ping(){var n=Date.now();if(!t||!id||n-last<4000)return;last=n;fetch("/api/queue/activity",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,token:t})}).catch(function(){});}["keydown","mousemove","mousedown","wheel","touchstart","pointermove"].forEach(function(e){addEventListener(e,ping,{passive:true});});addEventListener("pagehide",function(){if(!t||!id||window.__queueRedirect)return;fetch("/api/queue/leave",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,token:t}),keepalive:true}).catch(function(){});});setInterval(function(){if(!t||!id)return;fetch("/api/queue/state?id="+encodeURIComponent(id)).then(function(r){return r.json();}).then(function(s){if(!s||typeof s.myToken==="undefined")return;if(s.myToken!==t&&++bad>=2){window.__queueRedirect=true;location.href="/";}else if(s.myToken===t){bad=0;}}).catch(function(){});},3000);})();</script><script src=stream.js></script></body></html>
+<!doctype html><html lang=en class="stream notranslate"><head><meta charset=UTF-8><meta name=google content=notranslate><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,interactive-widgets=overlays-content"><title>Stream</title><link rel=icon href=resources/moonlight.svg sizes=any type=image/svg+xml><script src=./config.js></script><script>try{const e=localStorage.getItem("mlSettings"),t=e?JSON.parse(e):null,n=!t||"zh-CN"!==t.language&&"zh"!==t.language&&"zh_CN"!==t.language?"en":"zh-CN";document.documentElement.lang=n,document.documentElement.translate=!1,document.documentElement.classList.add("notranslate")}catch(e){}</script><link rel=icon href=moonlight.svg></head><body class=stream><div id=modal-overlay class="modal-background modal-disabled"><div id=modal-parent class=modal-content></div></div><div class="sidebar-overlay prevent-start-transition" id=sidebar-root><div class="sidebar-background prevent-start-transition"><button id=sidebar-button class=sidebar-button><div class="sidebar-button-image prevent-start-transition"></div></button><div id=sidebar-parent class=sidebar-content></div></div></div><div id=notification-list></div><div id=input tabindex=0></div><div id=root></div><script src=mqtt-shim.js></script><script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var token = q.get("token");
+  var id = localStorage.getItem("mwsClientId");
+  var last = 0, bad = 0, vip = false;
+
+  // F11 ?? ?????????: Moonlight ?????????? ?? ??? ?????????????? ?????? ? ???? ?? ?? ?? ??????????.
+  var BLOCKED = {
+    MetaLeft: 1, MetaRight: 1,
+    F1: 1, F2: 1, F3: 1, F4: 1, F5: 1, F6: 1, F7: 1, F8: 1, F9: 1, F10: 1, F12: 1
+  };
+
+  // ?? ????????????? ???? ?? ????? ??????? ?????? ??????.
+  document.documentElement.classList.add("queue-guest");
+
+  function isBlocked(code) { return !vip && !!BLOCKED[code]; }
+
+  function blockKey(e) {
+    if (isBlocked(e.code)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+    }
+  }
+  ["keydown", "keyup", "keypress"].forEach(function (type) {
+    window.addEventListener(type, blockKey, true);
+  });
+
+  // ?????? ?????? "Send Keycode": ????? ??? ????? ????????? ????? VK-??? ? ????? ??????????.
+  var style = document.createElement("style");
+  style.textContent = "html.queue-guest .sidebar-stream-buttons > button:first-child{display:none!important}";
+  (document.head || document.documentElement).appendChild(style);
+
+  // ?????? ????????? F1-F12 ?? ???????? ?????????? (????????/????????).
+  function markScreenKeyboard() {
+    var btns = document.querySelectorAll(".stream-keyboard-simulated-key");
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      var text = (b.textContent || "").trim();
+      if (/^F([1-9]|1[0-2])$/.test(text)) {
+        b.style.visibility = vip ? "" : "hidden";
+        b.style.pointerEvents = vip ? "" : "none";
+      }
+    }
+  }
+  function blockKeyboardClicks(e) {
+    if (vip) return;
+    var el = e.target;
+    if (!el || !el.closest) return;
+    var key = el.closest(".stream-keyboard-simulated-key");
+    if (key && /^F([1-9]|1[0-2])$/.test((key.textContent || "").trim())) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+      return;
+    }
+    var sendKey = el.closest(".sidebar-stream-buttons > button:first-child");
+    if (sendKey) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+    }
+  }
+  document.addEventListener("mousedown", blockKeyboardClicks, true);
+  document.addEventListener("click", blockKeyboardClicks, true);
+  try {
+    new MutationObserver(markScreenKeyboard).observe(document.documentElement, { childList: true, subtree: true });
+  } catch (e) {}
+  markScreenKeyboard();
+
+  function setVip(v) {
+    if (vip === v) return;
+    vip = v;
+    document.documentElement.classList.toggle("queue-guest", !vip);
+    markScreenKeyboard();
+  }
+
+  function ping() {
+    var n = Date.now();
+    if (!token || !id || n - last < 4000) return;
+    last = n;
+    fetch("/api/queue/activity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: id, token: token })
+    }).catch(function () {});
+  }
+  ["keydown", "mousemove", "mousedown", "wheel", "touchstart", "pointermove"].forEach(function (e) {
+    addEventListener(e, ping, { passive: true });
+  });
+  // Пока страница стрима открыта, игрок присутствует — даже во время загрузки игры или ролика.
+  ping();
+  setInterval(ping, 10000);
+  document.addEventListener("visibilitychange", ping);
+
+  addEventListener("pagehide", function () {
+    if (!token || !id || window.__queueRedirect) return;
+    fetch("/api/queue/leave", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: id, token: token }),
+      keepalive: true
+    }).catch(function () {});
+  });
+
+  function checkQueue() {
+    if (!token || !id) return;
+    fetch("/api/queue/state?id=" + encodeURIComponent(id))
+      .then(function (r) { return r.json(); })
+      .then(function (s) {
+        if (!s || typeof s.myToken === "undefined") return;
+        if (s.myToken === token) {
+          bad = 0;
+          setVip(s.myRole === "vip");
+        } else if (++bad >= 2) {
+          window.__queueRedirect = true;
+          location.href = "/";
+        }
+      })
+      .catch(function () {});
+  }
+  checkQueue();
+  setInterval(checkQueue, 3000);
+})();
+</script><script src=stream.js></script></body></html>

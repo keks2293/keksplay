@@ -260,6 +260,33 @@ async function cancelStream() {
   }
 }
 
+// Отключает только текущего зрителя (WebRTC-сессию), не закрывая игру на ПК.
+async function stopViewer(sessionId) {
+  if (!sessionId) {
+    log("[queue] stop viewer skipped: no session id");
+    return;
+  }
+  try {
+    const res = await fetch(TARGET + "/api/host/stream/webrtc/" + encodeURIComponent(sessionId), {
+      method: "DELETE",
+      headers: { [FORWARDED_HEADER]: FORWARDED_USER },
+    });
+    log(`[queue] stop viewer ${sessionId} -> ${res.status}`);
+  } catch (e) {
+    console.error("[queue] stop viewer failed:", e.message);
+  }
+}
+
+function extractSessionId(res, path) {
+  const loc = res.headers.get("location");
+  if (loc) {
+    const m = String(loc).match(/\/api\/host\/stream\/webrtc\/([^/?#]+)/);
+    if (m) return m[1];
+  }
+  const m = String(path || "").match(/\/api\/host\/stream\/webrtc\/([^/?#]+)/);
+  return m ? m[1] : null;
+}
+
 function promote() {
   if (active || vip) return;
   while (queue.length) {
@@ -273,7 +300,7 @@ function promote() {
   saveState();
 }
 
-async function endActive(reason, requeue = false) {
+async function endActive(reason, requeue = false, skipStop = false) {
   if (!active) return;
   const old = active;
   active = null;
@@ -281,7 +308,8 @@ async function endActive(reason, requeue = false) {
     if (!queue.includes(old.id)) queue.push(old.id);
   }
   saveState();
-  await cancelStream();
+  // Игра остаётся запущенной: отключаем только зрителя, чтобы следующий в очереди продолжил.
+  if (!skipStop) await stopViewer(old.sessionId);
   if (!vip) promote();
 }
 
@@ -381,10 +409,12 @@ setInterval(async () => {
   if (!active) return;
   const elapsed = (now() - active.startedAt) / 1000;
   const idle = (now() - active.lastActivity) / 1000;
+  // Пока игра запускается (POST /api/host/stream/webrtc в пути), не считаем это AFK.
+  const launching = !!active.startingAt && now() - active.startingAt < 180000;
   if (elapsed >= TURN_SECONDS) {
     log(`[queue] turn expired for ${active.id}`);
     await endActive("timeout", true);
-  } else if (idle >= AFK_SECONDS) {
+  } else if (idle >= AFK_SECONDS && !launching) {
     log(`[queue] AFK timeout for ${active.id}`);
     await endActive("afk", true);
   }
@@ -482,7 +512,24 @@ async function handleRequest(msg) {
         return;
       }
       if (method === "POST" && msg.path === "/api/host/stream/webrtc") {
-        if (role === "active") active.lastActivity = now();
+        if (role === "active" && active) {
+          active.lastActivity = now();
+          active.startingAt = now();
+        }
+        if (role === "vip" && vip) vip.startingAt = now();
+      }
+      if (msg.path.startsWith("/api/host/cancel") && role !== "vip") {
+        const text = JSON.stringify({
+          id: msg.id,
+          status: 403,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from(JSON.stringify({ error: "Закрыть игру может только VIP" }), "utf8").toString("base64"),
+        });
+        cache.set(msg.id, { ts: now(), text });
+        cleanupCache();
+        await mqtt.publish(TOPIC_RES, text);
+        log(`${method} ${msg.path} -> 403 (guest cannot cancel app)`);
+        return;
       }
     }
 
@@ -506,12 +553,34 @@ async function handleRequest(msg) {
     const ct = (res.headers.get("content-type") || "").toLowerCase();
     const streamResponse = ct.includes("ndjson") || ct.includes("json-stream") || ct.includes("x-ndjson");
 
+    // Запоминаем id WebRTC-сессии, чтобы при смене хода отключить только зрителя.
+    if (method === "POST" && msg.path.startsWith("/api/host/stream/webrtc")) {
+      if (active && active.token === forwardedToken) {
+        active.startingAt = 0;
+        active.lastActivity = now();
+      }
+      if (vip && vip.token === forwardedToken) vip.startingAt = 0;
+      const postRole = validToken(forwardedToken);
+      const sid = res.ok ? extractSessionId(res, msg.path) : null;
+      if (sid && postRole === "active" && active) {
+        active.sessionId = sid;
+        log(`[queue] stream session ${sid} (active)`);
+      } else if (sid && postRole === "vip" && vip) {
+        vip.sessionId = sid;
+        log(`[queue] stream session ${sid} (vip)`);
+      } else if (sid && !postRole) {
+        // Пока игра запускалась, ход уже перешёл другому — не оставляем «висящий» стрим.
+        log(`[queue] stale stream session ${sid}, stopping`);
+        await stopViewer(sid);
+      }
+    }
+
     // Отслеживаем завершение стрима, чтобы сразу передать ход следующему
     if (method === "DELETE" && msg.path.startsWith("/api/host/stream/webrtc")) {
       const role = validToken(forwardedToken);
       if (role === "active") {
         log(`[queue] active player ${active.id} closed stream`);
-        await endActive("exit", false);
+        await endActive("exit", false, true);
       } else if (role === "vip") {
         log(`[queue] VIP ${vip.id} closed stream`);
         await endVip();
@@ -565,6 +634,8 @@ async function handleRequest(msg) {
       log(`${method} ${msg.path} -> ${res.status} (${ab.length} B, ${Date.now() - started} ms)`);
     }
   } catch (err) {
+    if (active && active.token === forwardedToken) active.startingAt = 0;
+    if (vip && vip.token === forwardedToken) vip.startingAt = 0;
     const text = JSON.stringify({ id: msg.id, error: String(err && err.message ? err.message : err) });
     cache.set(msg.id, { ts: now(), text });
     cleanupCache();
