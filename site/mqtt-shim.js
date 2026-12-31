@@ -333,8 +333,6 @@
     }
 
     var method = (init.method || (input && input.method) || "GET").toUpperCase();
-    var queueToken = new URLSearchParams(window.location.search).get("token");
-    if (queueToken) headers["X-Queue-Token"] = queueToken;
     var signal = init.signal || null;
     var headers = {};
     var hs = init.headers || (input && input.headers) || null;
@@ -353,6 +351,8 @@
         });
       }
     }
+    var queueToken = new URLSearchParams(window.location.search).get("token");
+    if (queueToken) headers["X-Queue-Token"] = queueToken;
 
     var bodyPromise;
     var body = init.body;
