@@ -55,6 +55,12 @@
     flex: 1; min-width: 0; background: #0d1117; color: var(--text);
     border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit;
   }
+  #nameInput {
+    width: 100%; margin-bottom: 12px; background: #0d1117; color: var(--text);
+    border: 1px solid var(--line); border-radius: 10px; padding: 11px 14px; font: inherit;
+  }
+  #nameInput:focus { outline: none; border-color: var(--accent); }
+  #nameInput:disabled { opacity: .55; }
   .err { color: #f87171; font-size: 13px; min-height: 20px; margin: 8px 0 0; }
   .hint { margin: 16px 0 0; font-size: 12px; color: var(--muted); }
   code { color: var(--text); background: #0d1117; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
@@ -100,6 +106,7 @@
       <div class="row"><span class="k">Ваша позиция</span><span class="v" id="stPos">—</span></div>
     </div>
 
+    <input id="nameInput" type="text" maxlength="24" placeholder="Ваше имя" autocomplete="nickname" spellcheck="false" aria-label="Ваше имя">
     <button id="joinBtn">Встать в очередь</button>
     <button id="vipBtn" class="vip-btn">★ VIP — без очереди и ограничений</button>
     <button id="leaveBtn" class="ghost hidden">Выйти из очереди</button>

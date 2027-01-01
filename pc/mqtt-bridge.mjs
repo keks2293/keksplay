@@ -194,20 +194,46 @@ class MqttClient {
 /* ----------------------------- Очередь ----------------------------- */
 
 const queue = [];
+const names = new Map(); // id -> имя гостя
 let active = null; // { id, token, startedAt, lastActivity, sessionId }
 let vip = null; // { id, token, startedAt, sessionId }
+
+function cleanName(value) {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 24);
+}
+
+function nameOf(id) {
+  return names.get(id) || "Гость";
+}
 
 try {
   const saved = JSON.parse(readFileSync(STATE_FILE, "utf8"));
   if (Array.isArray(saved.queue)) {
     for (const id of saved.queue) if (typeof id === "string" && !queue.includes(id)) queue.push(id);
   }
+  if (saved.names && typeof saved.names === "object") {
+    for (const [id, name] of Object.entries(saved.names)) {
+      const n = cleanName(name);
+      if (n) names.set(String(id).slice(0, 80), n);
+    }
+  }
   if (queue.length) log(`[queue] restored ${queue.length} player(s) from ${STATE_FILE}`);
 } catch {}
+saveState();
 
 function saveState() {
   try {
-    writeFileSync(STATE_FILE, JSON.stringify({ queue }, null, 2), "utf8");
+    // policy читает локальный сторож ввода (start-bridge.cmd): guest / vip / none.
+    const policy = vip ? "vip" : active ? "guest" : "none";
+    const savedNames = {};
+    for (const id of queue) if (names.has(id)) savedNames[id] = names.get(id);
+    if (active && names.has(active.id)) savedNames[active.id] = names.get(active.id);
+    writeFileSync(STATE_FILE, JSON.stringify({ queue, policy, names: savedNames }), "utf8");
   } catch (e) {
     console.error("[queue] cannot save state:", e.message);
   }
@@ -234,6 +260,7 @@ function stateFor(id) {
     active: active
       ? {
           id: active.id,
+          name: nameOf(active.id),
           remainingSec: Math.max(0, Math.ceil(TURN_SECONDS - (now() - active.startedAt) / 1000)),
           afkRemainingSec: Math.max(0, Math.ceil(AFK_SECONDS - (now() - active.lastActivity) / 1000)),
         }
@@ -294,7 +321,7 @@ function promote() {
     if (id === (active && active.id) || id === (vip && vip.id)) continue;
     active = { id, token: newToken(), startedAt: now(), lastActivity: now(), sessionId: null };
     saveState();
-    log(`[queue] turn -> ${id}`);
+    log(`[queue] turn -> ${nameOf(id)} (${id})`);
     return;
   }
   saveState();
@@ -337,9 +364,12 @@ async function handleQueueApi(msg) {
 
   if (action === "join") {
     if (!id) return { status: 400, body: { error: "missing id" } };
+    const name = cleanName(body.name);
+    if (!name) return { status: 400, body: { error: "Введите имя" } };
+    names.set(id, name);
     if (!queue.includes(id) && !(active && active.id === id) && !(vip && vip.id === id)) {
       queue.push(id);
-      log(`[queue] ${id} joined (pos ${queue.length})`);
+      log(`[queue] ${name} (${id}) joined (pos ${queue.length})`);
     }
     promote();
     return { status: 200, body: stateFor(id) };
@@ -353,6 +383,7 @@ async function handleQueueApi(msg) {
     } else if (vip && (vip.token === token || vip.id === id)) {
       await endVip();
     } else {
+      if (!queue.includes(id) && !(active && active.id === id) && !(vip && vip.id === id)) names.delete(id);
       saveState();
     }
     return { status: 200, body: stateFor(id) };
@@ -377,15 +408,18 @@ async function handleQueueApi(msg) {
     const vipId = id || "vip-" + randomBytes(4).toString("hex");
     const qi = queue.indexOf(vipId);
     if (qi >= 0) queue.splice(qi, 1);
+    const oldSessions = new Set();
+    if (vip && vip.sessionId) oldSessions.add(vip.sessionId);
     if (active) {
+      if (active.sessionId) oldSessions.add(active.sessionId);
       if (!queue.includes(active.id)) queue.push(active.id);
       active = null;
     }
-    vip = null;
-    saveState();
-    await cancelStream();
     vip = { id: vipId, token: newToken(), startedAt: now(), sessionId: null };
-    log(`[queue] VIP access granted to ${vipId}`);
+    saveState();
+    // Игру гостя не закрываем: отключаем только зрителей, чтобы VIP подключился к той же игре.
+    for (const sid of oldSessions) await stopViewer(sid);
+    log(`[queue] VIP access granted to ${vipId} (game stays running)`);
     return { status: 200, body: stateFor(vipId) };
   }
 
@@ -409,12 +443,10 @@ setInterval(async () => {
   if (!active) return;
   const elapsed = (now() - active.startedAt) / 1000;
   const idle = (now() - active.lastActivity) / 1000;
-  // Пока игра запускается (POST /api/host/stream/webrtc в пути), не считаем это AFK.
-  const launching = !!active.startingAt && now() - active.startingAt < 180000;
   if (elapsed >= TURN_SECONDS) {
     log(`[queue] turn expired for ${active.id}`);
     await endActive("timeout", true);
-  } else if (idle >= AFK_SECONDS && !launching) {
+  } else if (idle >= AFK_SECONDS) {
     log(`[queue] AFK timeout for ${active.id}`);
     await endActive("afk", true);
   }
@@ -512,11 +544,7 @@ async function handleRequest(msg) {
         return;
       }
       if (method === "POST" && msg.path === "/api/host/stream/webrtc") {
-        if (role === "active" && active) {
-          active.lastActivity = now();
-          active.startingAt = now();
-        }
-        if (role === "vip" && vip) vip.startingAt = now();
+        if (role === "active") active.lastActivity = now();
       }
       if (msg.path.startsWith("/api/host/cancel") && role !== "vip") {
         const text = JSON.stringify({
@@ -555,11 +583,6 @@ async function handleRequest(msg) {
 
     // Запоминаем id WebRTC-сессии, чтобы при смене хода отключить только зрителя.
     if (method === "POST" && msg.path.startsWith("/api/host/stream/webrtc")) {
-      if (active && active.token === forwardedToken) {
-        active.startingAt = 0;
-        active.lastActivity = now();
-      }
-      if (vip && vip.token === forwardedToken) vip.startingAt = 0;
       const postRole = validToken(forwardedToken);
       const sid = res.ok ? extractSessionId(res, msg.path) : null;
       if (sid && postRole === "active" && active) {
@@ -568,10 +591,6 @@ async function handleRequest(msg) {
       } else if (sid && postRole === "vip" && vip) {
         vip.sessionId = sid;
         log(`[queue] stream session ${sid} (vip)`);
-      } else if (sid && !postRole) {
-        // Пока игра запускалась, ход уже перешёл другому — не оставляем «висящий» стрим.
-        log(`[queue] stale stream session ${sid}, stopping`);
-        await stopViewer(sid);
       }
     }
 
@@ -634,8 +653,6 @@ async function handleRequest(msg) {
       log(`${method} ${msg.path} -> ${res.status} (${ab.length} B, ${Date.now() - started} ms)`);
     }
   } catch (err) {
-    if (active && active.token === forwardedToken) active.startingAt = 0;
-    if (vip && vip.token === forwardedToken) vip.startingAt = 0;
     const text = JSON.stringify({ id: msg.id, error: String(err && err.message ? err.message : err) });
     cache.set(msg.id, { ts: now(), text });
     cleanupCache();

@@ -5,6 +5,7 @@
   var HOST_ID = 1317501;
   var APP_ID = 440826791;
   var KEY = "mwsClientId";
+  var NAME_KEY = "mwsPlayerName";
 
   var id = localStorage.getItem(KEY);
   if (!id) {
@@ -17,6 +18,15 @@
 
   var $ = function (el) { return document.getElementById(el); };
   var launching = false;
+
+  function getPlayerName() {
+    return String($("nameInput").value || "").replace(/\s+/g, " ").trim().slice(0, 24);
+  }
+
+  try {
+    var savedName = localStorage.getItem(NAME_KEY);
+    if (savedName) $("nameInput").value = savedName;
+  } catch (e) {}
 
   function api(path, method, body) {
     return fetch("/api/queue/" + path, {
@@ -80,7 +90,7 @@
     $("stActive").textContent = st.vipActive
       ? "VIP (по паролю)"
       : st.active
-      ? short(st.active.id)
+      ? st.active.name || short(st.active.id)
       : "никто — свободно";
     $("stTimers").textContent = st.vipActive
       ? "без таймера"
@@ -93,13 +103,14 @@
     var queued = st.myRole === "queued";
     $("joinBtn").disabled = queued;
     $("joinBtn").textContent = queued ? "Вы в очереди" : "Встать в очередь";
+    $("nameInput").disabled = queued;
     $("leaveBtn").classList.toggle("hidden", !queued);
   }
 
   function refresh() {
     return api("state?id=" + encodeURIComponent(id), "GET").then(function (res) {
       if (res.status === 200) {
-        $("netErr").textContent = "";
+        if ($("netErr").textContent.indexOf("Нет связи с ПК") === 0) $("netErr").textContent = "";
         render(res.data);
       }
     }).catch(function () {
@@ -107,11 +118,29 @@
     });
   }
 
-  $("joinBtn").addEventListener("click", function () {
+  function joinQueue() {
+    var name = getPlayerName();
+    if (!name) {
+      $("netErr").textContent = "Введите имя, чтобы встать в очередь";
+      $("nameInput").focus();
+      return;
+    }
+    try { localStorage.setItem(NAME_KEY, name); } catch (e) {}
     $("netErr").textContent = "";
-    api("join", "POST", { id: id }).then(function (res) {
+    api("join", "POST", { id: id, name: name }).then(function (res) {
       if (res.status === 200) render(res.data);
+      else $("netErr").textContent = res.data && res.data.error ? res.data.error : "Не удалось встать в очередь";
+    }).catch(function () {
+      $("netErr").textContent = "Нет связи с ПК. Проверьте, запущен ли мост (pc/start-bridge.cmd).";
     });
+  }
+
+  $("joinBtn").addEventListener("click", joinQueue);
+  $("nameInput").addEventListener("input", function () {
+    if ($("netErr").textContent.indexOf("Введите имя") === 0) $("netErr").textContent = "";
+  });
+  $("nameInput").addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !$("joinBtn").disabled) joinQueue();
   });
 
   $("leaveBtn").addEventListener("click", function () {
