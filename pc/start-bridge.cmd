@@ -9,6 +9,10 @@ start "" /b powershell -NoLogo -NoProfile -WindowStyle Hidden -ExecutionPolicy B
 echo Starting MQTT bridge for Moonlight Web Stream...
 echo Target: http://127.0.0.1:8080  (make sure web-server.exe is running)
 echo.
+if not exist "pc\node_modules\werift" (
+  echo Installing Node dependencies ^(werift^)...
+  call npm install --prefix pc --no-audit --no-fund
+)
 node pc\mqtt-bridge.mjs
 echo.
 echo Bridge stopped. Press any key to close.

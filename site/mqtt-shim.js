@@ -99,6 +99,7 @@
     this.reconnectDelay = 500;
     this.pingTimer = null;
     this.onPublish = null;
+    this.extraTopics = [];
     this.connect();
   }
 
@@ -181,6 +182,7 @@
         this.connected = true;
         this.reconnectDelay = 500;
         this.subscribe(TOPIC_RES);
+        for (var extra = 0; extra < this.extraTopics.length; extra++) this.subscribe(this.extraTopics[extra]);
         if (this.readyResolve) this.readyResolve();
         if (this.pingTimer) clearInterval(this.pingTimer);
         var self = this;
@@ -228,6 +230,7 @@
 
   var mqtt = new MqttBridge();
   var pending = new Map();
+  var extraHandlers = new Map();
 
   function makeHeaders(hs) {
     var headers = new Headers();
@@ -240,7 +243,18 @@
   }
 
   mqtt.onPublish = function (topic, payload) {
-    if (topic !== TOPIC_RES) return;
+    if (topic !== TOPIC_RES) {
+      var extraList = extraHandlers.get(topic);
+      if (extraList && extraList.length) {
+        var extraText = decoder.decode(payload);
+        for (var extraIdx = 0; extraIdx < extraList.length; extraIdx++) {
+          try {
+            extraList[extraIdx](extraText);
+          } catch (e) {}
+        }
+      }
+      return;
+    }
     var msg;
     try {
       msg = JSON.parse(decoder.decode(payload));
@@ -433,5 +447,28 @@
         entry.send();
       });
     });
+  };
+
+  // Pub/sub для служебных сообщений (например, проверки WebRTC перед очередью).
+  window.__mwsMqtt = {
+    publish: function (topic, text) {
+      return mqtt.publish(topic, text);
+    },
+    subscribe: function (topic, cb) {
+      var list = extraHandlers.get(topic);
+      if (!list) {
+        list = [];
+        extraHandlers.set(topic, list);
+        if (mqtt.extraTopics.indexOf(topic) < 0) mqtt.extraTopics.push(topic);
+      }
+      if (list.indexOf(cb) < 0) list.push(cb);
+      mqtt.subscribe(topic);
+    },
+    unsubscribe: function (topic, cb) {
+      var list = extraHandlers.get(topic);
+      if (!list) return;
+      var i = list.indexOf(cb);
+      if (i >= 0) list.splice(i, 1);
+    },
   };
 })();

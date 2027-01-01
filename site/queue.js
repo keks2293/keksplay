@@ -18,6 +18,8 @@
 
   var $ = function (el) { return document.getElementById(el); };
   var launching = false;
+  var probeBusy = false;
+  var probeFailed = false;
 
   function getPlayerName() {
     return String($("nameInput").value || "").replace(/\s+/g, " ").trim().slice(0, 24);
@@ -101,8 +103,21 @@
     $("stPos").textContent = st.position > 0 ? "№" + st.position : "не в очереди";
 
     var queued = st.myRole === "queued";
-    $("joinBtn").disabled = queued;
-    $("joinBtn").textContent = queued ? "Вы в очереди" : "Встать в очередь";
+    if (queued) {
+      probeBusy = false;
+      probeFailed = false;
+      $("joinBtn").disabled = true;
+      $("joinBtn").textContent = "Вы в очереди";
+    } else if (probeBusy) {
+      $("joinBtn").disabled = true;
+      $("joinBtn").textContent = "Проверка соединения…";
+    } else if (probeFailed) {
+      $("joinBtn").disabled = false;
+      $("joinBtn").textContent = "Всё равно встать в очередь";
+    } else {
+      $("joinBtn").disabled = false;
+      $("joinBtn").textContent = "Встать в очередь";
+    }
     $("nameInput").disabled = queued;
     $("leaveBtn").classList.toggle("hidden", !queued);
   }
@@ -118,7 +133,33 @@
     });
   }
 
+  function sendJoin(name) {
+    return api("join", "POST", { id: id, name: name }).then(function (res) {
+      if (res.status === 200) render(res.data);
+      else $("netErr").textContent = res.data && res.data.error ? res.data.error : "Не удалось встать в очередь";
+    }).catch(function () {
+      $("netErr").textContent = "Нет связи с ПК. Проверьте, запущен ли мост (pc/start-bridge.cmd).";
+    });
+  }
+
+  function probeErrorText(code) {
+    if (code === "bridge-timeout" || code === "no-bridge") {
+      return "Проверка соединения не удалась: ПК не отвечает. Попробуйте ещё раз чуть позже.";
+    }
+    if (code === "busy") {
+      return "Проверка соединения сейчас занята. Попробуйте ещё раз через несколько секунд.";
+    }
+    if (code === "unavailable") {
+      return "Проверка соединения недоступна на ПК. Можно нажать «Всё равно встать в очередь».";
+    }
+    if (code === "no-webrtc") {
+      return "Ваш браузер не поддерживает WebRTC — стрим в нём работать не будет.";
+    }
+    return "Не удалось установить прямое соединение с ПК (WebRTC): ваша сеть или NAT блокирует P2P. Попробуйте другую сеть (Wi-Fi / мобильный интернет) или нажмите «Всё равно встать в очередь».";
+  }
+
   function joinQueue() {
+    if (probeBusy) return;
     var name = getPlayerName();
     if (!name) {
       $("netErr").textContent = "Введите имя, чтобы встать в очередь";
@@ -126,12 +167,39 @@
       return;
     }
     try { localStorage.setItem(NAME_KEY, name); } catch (e) {}
+    if (probeFailed) {
+      // Гость уже видел ошибку проверки и осознанно нажал «Всё равно встать в очередь».
+      probeFailed = false;
+      $("netErr").textContent = "";
+      sendJoin(name);
+      return;
+    }
+    if (typeof window.__mwsProbe !== "function") {
+      $("netErr").textContent = "";
+      sendJoin(name);
+      return;
+    }
     $("netErr").textContent = "";
-    api("join", "POST", { id: id, name: name }).then(function (res) {
-      if (res.status === 200) render(res.data);
-      else $("netErr").textContent = res.data && res.data.error ? res.data.error : "Не удалось встать в очередь";
+    probeBusy = true;
+    $("joinBtn").disabled = true;
+    $("joinBtn").textContent = "Проверка соединения…";
+    window.__mwsProbe(16000).then(function (result) {
+      probeBusy = false;
+      if (result && result.ok) {
+        $("joinBtn").textContent = "Встать в очередь";
+        sendJoin(name);
+        return;
+      }
+      probeFailed = true;
+      $("joinBtn").disabled = false;
+      $("joinBtn").textContent = "Всё равно встать в очередь";
+      $("netErr").textContent = probeErrorText(result && result.error);
     }).catch(function () {
-      $("netErr").textContent = "Нет связи с ПК. Проверьте, запущен ли мост (pc/start-bridge.cmd).";
+      probeBusy = false;
+      probeFailed = true;
+      $("joinBtn").disabled = false;
+      $("joinBtn").textContent = "Всё равно встать в очередь";
+      $("netErr").textContent = probeErrorText("error");
     });
   }
 

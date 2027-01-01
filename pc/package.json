@@ -1,0 +1,10 @@
+{
+  "name": "keksplay-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "MQTT bridge + WebRTC preflight probe for Moonlight Web Stream",
+  "type": "commonjs",
+  "dependencies": {
+    "werift": "^0.29.5"
+  }
+}

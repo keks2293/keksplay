@@ -16,10 +16,21 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
+// werift нужен только для проверки WebRTC до очереди; без него мост продолжает работать,
+// а проверка отвечает браузеру «unavailable» (можно встать в очередь без проверки).
+let RTCPeerConnection = null;
+try {
+  ({ RTCPeerConnection } = await import("werift"));
+} catch (e) {
+  console.error("[probe] werift is not installed, WebRTC preflight disabled:", e && e.message ? e.message : e);
+}
+
 const MQTT_URL = process.env.MQTT_URL || "wss://broker.hivemq.com:8884/mqtt";
 const TOPIC_BASE = process.env.MQTT_TOPIC_BASE || "keksplay/mws/afh0t0246be8kgn90nynfyw8mm";
 const TOPIC_REQ = TOPIC_BASE + "/req";
 const TOPIC_RES = TOPIC_BASE + "/res";
+const TOPIC_PROBE_REQ = TOPIC_BASE + "/probe/req";
+const TOPIC_PROBE_RES = TOPIC_BASE + "/probe/res";
 const TARGET = (process.env.MWS_TARGET || "http://127.0.0.1:8080").replace(/\/+$/, "");
 const FORWARDED_HEADER = process.env.MWS_FORWARDED_HEADER || "X-Forwarded-User";
 const FORWARDED_USER = process.env.MWS_FORWARDED_USER || "keks";
@@ -29,6 +40,42 @@ const QUEUE_PASSWORD = process.env.QUEUE_PASSWORD || "keks2026";
 const TURN_SECONDS = Number(process.env.TURN_SECONDS || "900");
 const AFK_SECONDS = Number(process.env.AFK_SECONDS || "60");
 const STATE_FILE = join(dirname(fileURLToPath(import.meta.url)), "queue-state.json");
+
+// Проверка WebRTC-соединения «браузер гостя ↔ ПК» до постановки в очередь.
+const PROBE_TIMEOUT_MS = Number(process.env.PROBE_TIMEOUT_MS || "15000");
+const PROBE_MAX = Math.max(1, Number(process.env.PROBE_MAX || "3"));
+const DEFAULT_ICE_SERVERS = [
+  {
+    urls: [
+      "stun:stun.cloudflare.com:3478",
+      "stun:stun.miwifi.com:3478",
+      "stun:stun.sipnet.ru:3478",
+      "stun:stun.flashdance.cx:3478",
+    ],
+  },
+];
+
+function loadIceServers() {
+  try {
+    const path = process.env.MWS_CONFIG || "C:\\moonlight-web-stream\\server\\config.json";
+    const cfg = JSON.parse(readFileSync(path, "utf8"));
+    const list = cfg && cfg.webrtc && Array.isArray(cfg.webrtc.ice_servers) ? cfg.webrtc.ice_servers : [];
+    const out = [];
+    for (const s of list) {
+      if (!s || !s.urls) continue;
+      const urls = Array.isArray(s.urls) ? s.urls.filter(Boolean) : [s.urls];
+      if (!urls.length) continue;
+      const item = { urls };
+      if (s.username) item.username = s.username;
+      if (s.credential) item.credential = s.credential;
+      out.push(item);
+    }
+    if (out.length) return out;
+  } catch {}
+  return DEFAULT_ICE_SERVERS;
+}
+
+const PROBE_ICE_SERVERS = loadIceServers();
 
 const decoder = new TextDecoder();
 const now = () => Date.now();
@@ -663,7 +710,153 @@ async function handleRequest(msg) {
   }
 }
 
+/* ----------------------- Проверка WebRTC до очереди ----------------------- */
+// Лёгкий WebRTC-пир на ПК (werift, без игры и без MWS): гость через MQTT
+// обменивается offer/answer/candidates и открывает DataChannel. Если канал
+// открылся — прямое P2P-соединение с ПК из сети гостя работает.
+
+const probes = new Map(); // id -> { pc, timer, finished, remoteSet, pendingCandidates }
+
+function publishProbe(msg) {
+  return mqtt.publish(TOPIC_PROBE_RES, JSON.stringify(msg));
+}
+
+function closeProbe(id) {
+  const s = probes.get(id);
+  if (!s) return;
+  probes.delete(id);
+  clearTimeout(s.timer);
+  try {
+    s.pc.close();
+  } catch {}
+}
+
+async function failProbe(id, reason) {
+  const s = probes.get(id);
+  if (!s || s.finished) return;
+  s.finished = true;
+  closeProbe(id);
+  log(`[probe] ${id} failed: ${reason}`);
+  try {
+    await publishProbe({ id, kind: "result", ok: false, error: reason });
+  } catch {}
+}
+
+async function addProbeCandidate(id, candidate) {
+  const s = probes.get(id);
+  if (!s || s.finished || !candidate) return;
+  if (!s.remoteSet) {
+    s.pendingCandidates.push(candidate);
+    return;
+  }
+  try {
+    await s.pc.addIceCandidate(candidate);
+  } catch (e) {
+    log(`[probe] ${id} candidate error: ${e && e.message ? e.message : e}`);
+  }
+}
+
+async function handleProbeMessage(payload) {
+  let m;
+  try {
+    m = JSON.parse(decoder.decode(payload));
+  } catch {
+    return;
+  }
+  if (!m || typeof m.id !== "string" || !m.id || m.id.length > 100) return;
+  const id = m.id;
+
+  if (m.kind === "hello") {
+    await publishProbe({ id, kind: "config", iceServers: PROBE_ICE_SERVERS, timeoutMs: PROBE_TIMEOUT_MS });
+    return;
+  }
+  if (m.kind === "cancel" || m.kind === "bye") {
+    closeProbe(id);
+    return;
+  }
+  if (m.kind === "candidate") {
+    await addProbeCandidate(id, m.candidate);
+    return;
+  }
+  if (m.kind !== "offer") return;
+  if (typeof m.sdp !== "string" || m.sdp.length > 30000) return;
+  if (probes.has(id)) return;
+  if (probes.size >= PROBE_MAX) {
+    await publishProbe({ id, kind: "result", ok: false, error: "busy" });
+    return;
+  }
+
+  let pc;
+  try {
+    pc = new RTCPeerConnection({ iceServers: PROBE_ICE_SERVERS });
+  } catch {
+    await publishProbe({ id, kind: "result", ok: false, error: "unavailable" });
+    return;
+  }
+
+  const s = { pc, timer: null, finished: false, remoteSet: false, pendingCandidates: [] };
+  probes.set(id, s);
+  s.timer = setTimeout(() => {
+    failProbe(id, "timeout").catch(() => {});
+  }, PROBE_TIMEOUT_MS);
+
+  pc.onicecandidate = (e) => {
+    const c = e.candidate;
+    if (!c || s.finished) return;
+    let json;
+    try {
+      json = typeof c.toJSON === "function" ? c.toJSON() : c;
+    } catch {
+      json = c;
+    }
+    publishProbe({ id, kind: "candidate", candidate: json }).catch(() => {});
+  };
+
+  pc.ondatachannel = (e) => {
+    const dc = e.channel;
+    dc.onmessage = () => {
+      try {
+        dc.send("pong");
+      } catch {}
+    };
+    try {
+      dc.stateChanged.subscribe((state) => {
+        if (state === "open" && !s.finished) {
+          log(`[probe] ${id} connected`);
+          publishProbe({ id, kind: "result", ok: true }).catch(() => {});
+        }
+      });
+    } catch {}
+  };
+
+  pc.connectionStateChange.subscribe((state) => {
+    if (s.finished) return;
+    if (state === "failed") failProbe(id, "failed").catch(() => {});
+  });
+
+  try {
+    await pc.setRemoteDescription({ type: "offer", sdp: m.sdp });
+    s.remoteSet = true;
+    const pending = s.pendingCandidates.splice(0);
+    for (const c of pending) {
+      try {
+        await pc.addIceCandidate(c);
+      } catch {}
+    }
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    if (s.finished) return;
+    await publishProbe({ id, kind: "answer", sdp: pc.localDescription.sdp });
+  } catch {
+    await failProbe(id, "offer-failed");
+  }
+}
+
 const mqtt = new MqttClient(MQTT_URL, (topic, payload) => {
+  if (topic === TOPIC_PROBE_REQ) {
+    handleProbeMessage(payload).catch((err) => console.error("[probe] handler error:", err));
+    return;
+  }
   if (topic !== TOPIC_REQ) return;
   let msg;
   try {
@@ -675,7 +868,9 @@ const mqtt = new MqttClient(MQTT_URL, (topic, payload) => {
 });
 
 mqtt.subscribe(TOPIC_REQ);
+mqtt.subscribe(TOPIC_PROBE_REQ);
 log("Moonlight Web Stream MQTT bridge + queue");
 log("  target :", TARGET, "| forwarded user:", FORWARDED_USER);
 log("  topic  :", TOPIC_BASE);
 log("  queue  : turn", TURN_SECONDS, "s, AFK", AFK_SECONDS, "s, password:", QUEUE_PASSWORD);
+log("  probe  : timeout", PROBE_TIMEOUT_MS, "ms, max", PROBE_MAX, "| ice:", JSON.stringify(PROBE_ICE_SERVERS));
