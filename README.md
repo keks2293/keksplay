@@ -1,5 +1,7 @@
 # Стриминг игры через MoonlightWeb (P2P WebRTC, без белого IP и без туннеля)
 
+> Актуальные заметки по текущей схеме (Moonlight Web Stream + MQTT-мост, очередь, удаление VMware) — в [NOTES.md](NOTES.md). README ниже описывает прежний вариант MoonlightWeb.
+
 Структура репозитория:
 
 ```
