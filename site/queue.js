@@ -19,7 +19,6 @@
   var $ = function (el) { return document.getElementById(el); };
   var launching = false;
   var probeBusy = false;
-  var probeFailed = false;
 
   function getPlayerName() {
     return String($("nameInput").value || "").replace(/\s+/g, " ").trim().slice(0, 24);
@@ -105,15 +104,11 @@
     var queued = st.myRole === "queued";
     if (queued) {
       probeBusy = false;
-      probeFailed = false;
       $("joinBtn").disabled = true;
       $("joinBtn").textContent = "Вы в очереди";
     } else if (probeBusy) {
       $("joinBtn").disabled = true;
       $("joinBtn").textContent = "Проверка соединения…";
-    } else if (probeFailed) {
-      $("joinBtn").disabled = false;
-      $("joinBtn").textContent = "Всё равно встать в очередь";
     } else {
       $("joinBtn").disabled = false;
       $("joinBtn").textContent = "Встать в очередь";
@@ -150,12 +145,12 @@
       return "Проверка соединения сейчас занята. Попробуйте ещё раз через несколько секунд.";
     }
     if (code === "unavailable") {
-      return "Проверка соединения недоступна на ПК. Можно нажать «Всё равно встать в очередь».";
+      return "Проверка соединения сейчас недоступна на ПК. Попробуйте позже.";
     }
     if (code === "no-webrtc") {
       return "Ваш браузер не поддерживает WebRTC — стрим в нём работать не будет.";
     }
-    return "Не удалось установить прямое соединение с ПК (WebRTC): ваша сеть или NAT блокирует P2P. Попробуйте другую сеть (Wi-Fi / мобильный интернет) или нажмите «Всё равно встать в очередь».";
+    return "Не удалось установить прямое соединение с ПК (WebRTC): ваша сеть или NAT блокирует P2P. Попробуйте другую сеть (Wi-Fi / мобильный интернет) и нажмите «Встать в очередь» ещё раз.";
   }
 
   function joinQueue() {
@@ -167,13 +162,6 @@
       return;
     }
     try { localStorage.setItem(NAME_KEY, name); } catch (e) {}
-    if (probeFailed) {
-      // Гость уже видел ошибку проверки и осознанно нажал «Всё равно встать в очередь».
-      probeFailed = false;
-      $("netErr").textContent = "";
-      sendJoin(name);
-      return;
-    }
     if (typeof window.__mwsProbe !== "function") {
       $("netErr").textContent = "";
       sendJoin(name);
@@ -190,15 +178,13 @@
         sendJoin(name);
         return;
       }
-      probeFailed = true;
       $("joinBtn").disabled = false;
-      $("joinBtn").textContent = "Всё равно встать в очередь";
+      $("joinBtn").textContent = "Встать в очередь";
       $("netErr").textContent = probeErrorText(result && result.error);
     }).catch(function () {
       probeBusy = false;
-      probeFailed = true;
       $("joinBtn").disabled = false;
-      $("joinBtn").textContent = "Всё равно встать в очередь";
+      $("joinBtn").textContent = "Встать в очередь";
       $("netErr").textContent = probeErrorText("error");
     });
   }
