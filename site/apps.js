@@ -1,11 +1,10 @@
-/* Выбор приложения для VIP-входа по паролю. */
+/* Выбор приложения для входа администратора по паролю. */
 (function () {
   "use strict";
 
   var HOST_ID = 1317501;
   var KEY = "mwsClientId";
   var PUB_KEY = "mwsPublicId";
-  var HIDDEN_APPS = ["virtual display", "desktop"];
   var TOPIC_BASE = window.__MWS_MQTT_TOPIC_BASE__ || "keksplay/mws/afh0t0246be8kgn90nynfyw8mm";
   var TOPIC_QUEUE = TOPIC_BASE + "/queue";
 
@@ -84,9 +83,7 @@
     return fetch("/api/apps?host_id=" + HOST_ID)
       .then(function (r) { return r.json(); })
       .then(function (data) {
-        var apps = (data && data.apps ? data.apps : []).filter(function (app) {
-          return app && app.title && HIDDEN_APPS.indexOf(String(app.title).trim().toLowerCase()) < 0;
-        });
+        var apps = data && Array.isArray(data.apps) ? data.apps : [];
         var list = $("apps");
         list.innerHTML = "";
         apps.forEach(function (app) { list.appendChild(makeCard(app)); });
@@ -102,13 +99,13 @@
     return !!(snapshot && snapshot.now + (Date.now() - snapshot.receivedAt) <= snapshot.expiresAt);
   }
 
-  function validVipSession() {
-    return !!(pub && marker && snapshot.vipActive && snapshot.vipId === pub && snapshot.vipMarker === marker);
+  function validAdminSession() {
+    return !!(pub && marker && snapshot.adminActive && snapshot.adminId === pub && snapshot.adminMarker === marker);
   }
 
   function checkSession() {
     if (!marker || !pub || !snapshot || !snapshotFresh()) return;
-    if (validVipSession()) return;
+    if (validAdminSession()) return;
     if (Date.now() < graceUntil) return;
     backToLobby();
   }
@@ -131,7 +128,7 @@
     return fetch("/api/queue/state?id=" + encodeURIComponent(id))
       .then(function (r) { return r.json(); })
       .then(function (st) {
-        if (st && st.myRole === "vip" && st.myToken === token && st.myMarker) {
+        if (st && st.myRole === "admin" && st.myToken === token && st.myMarker) {
           marker = st.myMarker;
           if (st.myPublicId) pub = st.myPublicId;
           checkSession();
@@ -142,8 +139,8 @@
       .catch(function () {});
   }
 
-  $("exitVip").addEventListener("click", function () {
-    var btn = $("exitVip");
+  $("exitAdmin").addEventListener("click", function () {
+    var btn = $("exitAdmin");
     btn.disabled = true;
     fetch("/api/queue/leave", {
       method: "POST",

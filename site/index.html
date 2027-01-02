@@ -45,12 +45,6 @@
     background: transparent; border: 1px solid var(--line); color: var(--text);
     margin-top: 10px; font-weight: 500;
   }
-  .vip-btn {
-    margin-top: 10px;
-    background: linear-gradient(180deg, rgba(240, 180, 41, .22), rgba(240, 180, 41, .1));
-    border: 1px solid rgba(240, 180, 41, .55); color: var(--warn);
-  }
-  .vip-btn:hover { filter: brightness(1.15); }
   input[type=password] {
     flex: 1; min-width: 0; background: #0d1117; color: var(--text);
     border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit;
@@ -97,7 +91,7 @@
   <main class="card">
     <div class="logo">Moonlight Web Stream</div>
     <h1>gta 6</h1>
-    <p class="sub">Играйте в браузере. Очередь и таймер — для всех.</p>
+    <p class="sub">Играйте в браузере. Очередь и таймер — для гостей.</p>
 
     <div class="status" id="statusBox">
       <div class="row"><span class="k">Сейчас играет</span><span class="v" id="stActive">—</span></div>
@@ -108,7 +102,6 @@
 
     <input id="nameInput" type="text" maxlength="24" placeholder="Ваше имя" autocomplete="nickname" spellcheck="false" aria-label="Ваше имя">
     <button id="joinBtn">Встать в очередь</button>
-    <button id="vipBtn" class="vip-btn">★ VIP — без очереди и ограничений</button>
     <button id="leaveBtn" class="ghost hidden">Выйти из очереди</button>
     <p class="err" id="netErr"></p>
     <p class="hint">Ход <code>15 мин</code>, AFK <code>60 с</code>.</p>
@@ -116,8 +109,8 @@
 
   <div id="adminModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="adminTitle">
     <div class="modal-card">
-      <h2 id="adminTitle">VIP-вход по паролю</h2>
-      <p class="sub">Без очереди и таймера. Любая игра, кроме рабочего стола.</p>
+      <h2 id="adminTitle">Вход администратора</h2>
+      <p class="sub">Без очереди и таймера. Полный доступ ко всем приложениям.</p>
       <div class="pw-row">
         <input id="pwInput" type="password" placeholder="Пароль" autocomplete="off">
         <button id="pwBtn" class="pw-btn">Войти</button>

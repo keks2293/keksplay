@@ -134,7 +134,7 @@
       openStream(st.myToken, st.myMarker);
       return;
     }
-    if (st.myRole === "vip" && st.myToken) {
+    if (st.myRole === "admin" && st.myToken) {
       openAppPicker(st.myToken, st.myMarker);
       return;
     }
@@ -166,7 +166,7 @@
   function roleFromSnapshot() {
     if (!snapshot) return "none";
     if (snapshot.active && snapshot.active.id === pub) return "active";
-    if (snapshot.vipActive && snapshot.vipId === pub) return "vip";
+    if (snapshot.adminActive && snapshot.adminId === pub) return "admin";
     if (snapshot.queue.indexOf(pub) >= 0) return "queued";
     return "none";
   }
@@ -196,7 +196,7 @@
   }
 
   function render() {
-    if (personal && (personal.myRole === "active" || personal.myRole === "vip") && personal.myToken) {
+    if (personal && (personal.myRole === "active" || personal.myRole === "admin") && personal.myToken) {
       if (personal.myRole === "active") openStream(personal.myToken, personal.myMarker);
       else openAppPicker(personal.myToken, personal.myMarker);
       return;
@@ -205,12 +205,12 @@
     var fresh = snapshotFresh();
     if (fresh) {
       var active = snapshot.active;
-      $("stActive").textContent = snapshot.vipActive
-        ? "VIP (по паролю)"
+      $("stActive").textContent = snapshot.adminActive
+        ? "Администратор (по паролю)"
         : active
         ? active.name || short(active.id)
         : "никто — свободно";
-      $("stTimers").textContent = snapshot.vipActive
+      $("stTimers").textContent = snapshot.adminActive
         ? "без таймера"
         : active
         ? fmt(Math.ceil((active.turnEndsAt - serverNow()) / 1000)) +
@@ -354,7 +354,6 @@
   });
 
   $("adminBtn").addEventListener("click", openAdmin);
-  $("vipBtn").addEventListener("click", openAdmin);
   $("pwCancel").addEventListener("click", closeAdmin);
   $("adminModal").addEventListener("click", function (e) {
     if (e.target === $("adminModal")) closeAdmin();

@@ -401,7 +401,7 @@ const queue = [];
 const names = new Map(); // id -> имя гостя
 const publicIds = new Map(); // id -> анонимный публичный id (для retained-снимка)
 let active = null; // { id, token, marker, startedAt, lastActivity, sessionId }
-let vip = null; // { id, token, marker, startedAt, sessionId }
+let admin = null; // { id, token, marker, startedAt, sessionId }
 let snapshotSeq = 0;
 let snapshotTimer = null;
 let snapshotLastAt = 0;
@@ -461,9 +461,13 @@ function publicState() {
           afkEndsAt: active.lastActivity + AFK_SECONDS * 1000,
         }
       : null,
-    vipActive: !!vip,
-    vipId: vip ? ensurePublicId(vip.id) : null,
-    vipMarker: vip ? vip.marker : null,
+    adminActive: !!admin,
+    adminId: admin ? ensurePublicId(admin.id) : null,
+    adminMarker: admin ? admin.marker : null,
+    // Совместимость со старым сайтом до выкладки новой версии.
+    vipActive: !!admin,
+    vipId: admin ? ensurePublicId(admin.id) : null,
+    vipMarker: admin ? admin.marker : null,
     turnSeconds: TURN_SECONDS,
     afkSeconds: AFK_SECONDS,
   };
@@ -519,8 +523,8 @@ promote();
 
 function saveState() {
   try {
-    // policy читает локальный сторож ввода (start-bridge.cmd): guest / vip / none.
-    const policy = vip ? "vip" : active ? "guest" : "none";
+    // policy читает локальный сторож ввода (start-bridge.cmd): guest / admin / none.
+    const policy = admin ? "admin" : active ? "guest" : "none";
     const savedNames = {};
     for (const id of queue) if (names.has(id)) savedNames[id] = names.get(id);
     if (active && names.has(active.id)) savedNames[active.id] = names.get(active.id);
@@ -544,10 +548,10 @@ function stateFor(id) {
     myRole = "active";
     myToken = active.token;
     myMarker = active.marker;
-  } else if (vip && vip.id === id) {
-    myRole = "vip";
-    myToken = vip.token;
-    myMarker = vip.marker;
+  } else if (admin && admin.id === id) {
+    myRole = "admin";
+    myToken = admin.token;
+    myMarker = admin.marker;
   } else if (pos >= 0) {
     myRole = "queued";
   }
@@ -564,8 +568,9 @@ function stateFor(id) {
           afkRemainingSec: Math.max(0, Math.ceil(AFK_SECONDS - (now() - active.lastActivity) / 1000)),
         }
       : null,
-    vipActive: !!vip,
-    paused: !!vip && !!queue.length,
+    adminActive: !!admin,
+    vipActive: !!admin, // совместимость со старым сайтом
+    paused: !!admin && !!queue.length,
     myRole,
     myToken,
     myMarker,
@@ -616,7 +621,7 @@ function extractSessionId(res, path) {
 }
 
 function promote() {
-  if (active || vip) return;
+  if (active || admin) return;
   while (queue.length) {
     const id = queue.shift();
     if (!id) continue;
@@ -650,13 +655,13 @@ async function endActive(reason, requeue = false, skipStop = false) {
   saveState();
   // Игра остаётся запущенной: отключаем только зрителя, чтобы следующий в очереди продолжил.
   if (!skipStop) await stopViewer(old.sessionId);
-  if (!vip) promote();
+  if (!admin) promote();
 }
 
-async function endVip() {
-  if (!vip) return;
-  const old = vip;
-  vip = null;
+async function endAdmin() {
+  if (!admin) return;
+  const old = admin;
+  admin = null;
   names.delete(old.id);
   publicIds.delete(old.id);
   saveState();
@@ -684,12 +689,12 @@ async function handleQueueApi(msg) {
     if (!name) return { status: 400, body: { error: "Введите имя" } };
     names.set(id, name);
     ensurePublicId(id, body.pub);
-    if (!queue.includes(id) && !(active && active.id === id) && !(vip && vip.id === id)) {
+    if (!queue.includes(id) && !(active && active.id === id) && !(admin && admin.id === id)) {
       queue.push(id);
       log(`[queue] ${name} (${id}) joined (pos ${queue.length})`);
     }
     // promote() сам сохранит состояние, если очередь была пуста; иначе сохраняем здесь.
-    if (active || vip) saveState();
+    if (active || admin) saveState();
     promote();
     return { status: 200, body: stateFor(id) };
   }
@@ -699,10 +704,10 @@ async function handleQueueApi(msg) {
     if (i >= 0) queue.splice(i, 1);
     if (active && (active.token === token || active.id === id)) {
       await endActive("leave", false);
-    } else if (vip && (vip.token === token || vip.id === id)) {
-      await endVip();
+    } else if (admin && (admin.token === token || admin.id === id)) {
+      await endAdmin();
     } else {
-      if (!queue.includes(id) && !(active && active.id === id) && !(vip && vip.id === id)) {
+      if (!queue.includes(id) && !(active && active.id === id) && !(admin && admin.id === id)) {
         names.delete(id);
         publicIds.delete(id);
       }
@@ -728,29 +733,29 @@ async function handleQueueApi(msg) {
       log(`[queue] wrong password from ${id || "unknown"}`);
       return { status: 401, body: { error: "Неверный пароль" } };
     }
-    const vipId = id || "vip-" + randomBytes(4).toString("hex");
-    ensurePublicId(vipId, body.pub);
-    const qi = queue.indexOf(vipId);
+    const adminId = id || "admin-" + randomBytes(4).toString("hex");
+    ensurePublicId(adminId, body.pub);
+    const qi = queue.indexOf(adminId);
     if (qi >= 0) queue.splice(qi, 1);
     const oldSessions = new Set();
-    if (vip) {
-      if (vip.sessionId) oldSessions.add(vip.sessionId);
-      if (vip.id !== vipId) {
-        names.delete(vip.id);
-        publicIds.delete(vip.id);
+    if (admin) {
+      if (admin.sessionId) oldSessions.add(admin.sessionId);
+      if (admin.id !== adminId) {
+        names.delete(admin.id);
+        publicIds.delete(admin.id);
       }
     }
     if (active) {
       if (active.sessionId) oldSessions.add(active.sessionId);
-      if (active.id !== vipId && !queue.includes(active.id)) queue.push(active.id);
+      if (active.id !== adminId && !queue.includes(active.id)) queue.push(active.id);
       active = null;
     }
-    vip = { id: vipId, token: newToken(), marker: newMarker(), startedAt: now(), sessionId: null };
+    admin = { id: adminId, token: newToken(), marker: newMarker(), startedAt: now(), sessionId: null };
     saveState();
-    // Игру гостя не закрываем: отключаем только зрителей, чтобы VIP подключился к той же игре.
+    // Игру гостя не закрываем: отключаем только зрителей, чтобы администратор подключился к той же игре.
     for (const sid of oldSessions) await stopViewer(sid);
-    log(`[queue] VIP access granted to ${vipId} (game stays running)`);
-    return { status: 200, body: stateFor(vipId) };
+    log(`[queue] admin access granted to ${adminId} (game stays running)`);
+    return { status: 200, body: stateFor(adminId) };
   }
 
   if (action === "skip") {
@@ -759,8 +764,8 @@ async function handleQueueApi(msg) {
       await endActive("skip", true);
       return { status: 200, body: stateFor(id) };
     }
-    if (vip && (vip.token === target || vip.id === id)) {
-      await endVip();
+    if (admin && (admin.token === target || admin.id === id)) {
+      await endAdmin();
       return { status: 200, body: stateFor(id) };
     }
     return { status: 403, body: { error: "not your turn" } };
@@ -811,7 +816,7 @@ function filterHeaders(headers) {
 function validToken(token) {
   if (!token) return null;
   if (active && active.token === token) return "active";
-  if (vip && vip.token === token) return "vip";
+  if (admin && admin.token === token) return "admin";
   return null;
 }
 
@@ -853,7 +858,7 @@ async function handleRequest(msg) {
       return;
     }
 
-    // Запуск/остановка стрима разрешены только текущему игроку или VIP
+    // Запуск/остановка стрима разрешены только текущему игроку или администратору
     const isStreamControl =
       msg.path.startsWith("/api/host/stream/webrtc") ||
       msg.path.startsWith("/api/host/cancel") ||
@@ -879,12 +884,12 @@ async function handleRequest(msg) {
           scheduleSnapshot();
         }
       }
-      if (msg.path.startsWith("/api/host/cancel") && role !== "vip") {
+      if (msg.path.startsWith("/api/host/cancel") && role !== "admin") {
         const text = JSON.stringify({
           id: msg.id,
           status: 403,
           headers: { "content-type": "application/json" },
-          body: Buffer.from(JSON.stringify({ error: "Закрыть игру может только VIP" }), "utf8").toString("base64"),
+          body: Buffer.from(JSON.stringify({ error: "Закрыть игру может только администратор" }), "utf8").toString("base64"),
         });
         cache.set(msg.id, { ts: now(), text });
         cleanupCache();
@@ -921,9 +926,9 @@ async function handleRequest(msg) {
       if (sid && postRole === "active" && active) {
         active.sessionId = sid;
         log(`[queue] stream session ${sid} (active)`);
-      } else if (sid && postRole === "vip" && vip) {
-        vip.sessionId = sid;
-        log(`[queue] stream session ${sid} (vip)`);
+      } else if (sid && postRole === "admin" && admin) {
+        admin.sessionId = sid;
+        log(`[queue] stream session ${sid} (admin)`);
       }
     }
 
@@ -933,9 +938,9 @@ async function handleRequest(msg) {
       if (role === "active") {
         log(`[queue] active player ${active.id} closed stream`);
         await endActive("exit", false, true);
-      } else if (role === "vip") {
-        log(`[queue] VIP ${vip.id} closed stream`);
-        await endVip();
+      } else if (role === "admin") {
+        log(`[queue] admin ${admin.id} closed stream`);
+        await endAdmin();
       }
     }
 

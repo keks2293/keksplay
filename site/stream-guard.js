@@ -2,7 +2,7 @@
  * Сторож активной сессии на странице стрима:
  * - шлёт активность (для AFK-таймера гостя);
  * - при уходе со страницы просит мост освободить ход;
- * - следит за retained-снимком очереди и возвращает в лобби, если ход/VIP забрали.
+ * - следит за retained-снимком очереди и возвращает в лобби, если ход забрал администратор.
  */
 (function () {
   "use strict";
@@ -54,7 +54,7 @@
 
   function validSession() {
     if (!pub || !sid) return false;
-    if (snapshot.vipActive && snapshot.vipId === pub && snapshot.vipMarker === sid) return true;
+    if (snapshot.adminActive && snapshot.adminId === pub && snapshot.adminMarker === sid) return true;
     return !!(snapshot.active && snapshot.active.id === pub && snapshot.active.marker === sid);
   }
 
@@ -90,7 +90,7 @@
     fetch("/api/queue/state?id=" + encodeURIComponent(id))
       .then(function (r) { return r.json(); })
       .then(function (st) {
-        if (!st || st.myToken !== token || (st.myRole !== "active" && st.myRole !== "vip") || !st.myMarker) {
+        if (!st || st.myToken !== token || (st.myRole !== "active" && st.myRole !== "admin") || !st.myMarker) {
           redirectToLobby();
           return;
         }
