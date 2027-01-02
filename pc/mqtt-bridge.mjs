@@ -31,6 +31,7 @@ const TOPIC_REQ = TOPIC_BASE + "/req";
 const TOPIC_RES = TOPIC_BASE + "/res";
 const TOPIC_PROBE_REQ = TOPIC_BASE + "/probe/req";
 const TOPIC_PROBE_RES = TOPIC_BASE + "/probe/res";
+const TOPIC_QUEUE = TOPIC_BASE + "/queue";
 const TARGET = (process.env.MWS_TARGET || "http://127.0.0.1:8080").replace(/\/+$/, "");
 const FORWARDED_HEADER = process.env.MWS_FORWARDED_HEADER || "X-Forwarded-User";
 const FORWARDED_USER = process.env.MWS_FORWARDED_USER || "keks";
@@ -39,10 +40,14 @@ const HOST_ID = Number(process.env.MWS_HOST_ID || "1317501");
 const QUEUE_PASSWORD = process.env.QUEUE_PASSWORD || "keks2026";
 const TURN_SECONDS = Number(process.env.TURN_SECONDS || "900");
 const AFK_SECONDS = Number(process.env.AFK_SECONDS || "60");
-const STATE_FILE = join(dirname(fileURLToPath(import.meta.url)), "queue-state.json");
+const STATE_FILE = process.env.QUEUE_STATE_FILE || join(dirname(fileURLToPath(import.meta.url)), "queue-state.json");
+const SNAPSHOT_EVERY_MS = Math.max(2000, Number(process.env.QUEUE_SNAPSHOT_EVERY_MS || "10000"));
+const SNAPSHOT_TTL_MS = Math.max(SNAPSHOT_EVERY_MS * 2, Number(process.env.QUEUE_SNAPSHOT_TTL_MS || "35000"));
+const MQTT_PING_MS = 25000;
+const MQTT_WATCHDOG_MS = 45000;
 
 // Проверка WebRTC-соединения «браузер гостя ↔ ПК» до постановки в очередь.
-const PROBE_TIMEOUT_MS = Number(process.env.PROBE_TIMEOUT_MS || "15000");
+const PROBE_TIMEOUT_MS = Number(process.env.PROBE_TIMEOUT_MS || "25000");
 const PROBE_MAX = Math.max(1, Number(process.env.PROBE_MAX || "3"));
 const DEFAULT_ICE_SERVERS = [
   {
@@ -106,42 +111,77 @@ function packet(type, flags, body) {
 }
 
 class MqttClient {
-  constructor(url, onMessage) {
+  constructor(url, onMessage, onReady) {
     this.url = url;
     this.onMessage = onMessage;
+    this.onReady = onReady || null;
     this.ws = null;
     this.connected = false;
+    this.ready = false;
     this.buffer = Buffer.alloc(0);
     this.packetId = 1;
     this.reconnectDelay = 500;
+    this.reconnectTimer = null;
     this.readyPromise = null;
     this.readyResolve = null;
+    this.readyReject = null;
     this.pingTimer = null;
+    this.lastRecvAt = 0;
+    this.closed = false;
     this.subscribeTopics = [];
+    this.connSubs = new Set();
+    this.pendingSubs = new Map(); // packetId -> topic, ждём SUBACK
+    this.watchdogTimer = setInterval(() => {
+      if (this.ws && Date.now() - this.lastRecvAt > MQTT_WATCHDOG_MS) {
+        this.drop(this.ws, "watchdog");
+      }
+    }, 5000);
     this.connect();
   }
 
   connect() {
+    if (this.closed) return;
     this.connected = false;
-    this.readyPromise = new Promise((resolve) => {
+    this.ready = false;
+    this.buffer = Buffer.alloc(0);
+    this.connSubs = new Set();
+    this.pendingSubs = new Map();
+    this.readyPromise = new Promise((resolve, reject) => {
       this.readyResolve = resolve;
+      this.readyReject = reject;
     });
+    this.readyPromise.catch(() => {});
 
-    const ws = new WebSocket(this.url, "mqtt");
+    let ws;
+    try {
+      ws = new WebSocket(this.url, "mqtt");
+    } catch (e) {
+      this.rejectReady(e);
+      this.scheduleReconnect();
+      return;
+    }
     this.ws = ws;
     ws.binaryType = "arraybuffer";
 
     ws.addEventListener("open", () => {
+      if (this.ws !== ws) return;
+      this.lastRecvAt = Date.now();
       const clientId = "mws-pc-" + Math.random().toString(36).slice(2, 10);
       const body = Buffer.concat([
         mqttString("MQTT"),
         Buffer.from([4, 2, 0, 60]),
         mqttString(clientId),
       ]);
-      ws.send(packet(1, 0, body));
+      try {
+        ws.send(packet(1, 0, body));
+      } catch {
+        this.drop(ws, "connect-send-failed");
+      }
     });
 
     ws.addEventListener("message", (ev) => {
+      if (this.ws !== ws) return;
+      this.lastRecvAt = Date.now();
       this.buffer = Buffer.concat([this.buffer, Buffer.from(ev.data)]);
       this.parse();
     });
@@ -149,21 +189,84 @@ class MqttClient {
     ws.addEventListener("error", () => {});
 
     ws.addEventListener("close", () => {
-      if (this.ws !== ws) return;
-      this.ws = null;
-      this.connected = false;
-      if (this.pingTimer) {
-        clearInterval(this.pingTimer);
-        this.pingTimer = null;
-      }
-      const delay = this.reconnectDelay;
-      this.reconnectDelay = Math.min(this.reconnectDelay * 2, 5000);
-      console.error(`[mqtt] connection closed, reconnect in ${delay} ms`);
-      setTimeout(() => this.connect(), delay);
+      this.drop(ws, "closed");
     });
   }
 
+  rejectReady(err) {
+    if (!this.readyReject) return;
+    const reject = this.readyReject;
+    this.readyResolve = null;
+    this.readyReject = null;
+    reject(err);
+  }
+
+  drop(ws, reason) {
+    if (!ws || this.ws !== ws) return;
+    this.ws = null;
+    this.connected = false;
+    this.ready = false;
+    this.buffer = Buffer.alloc(0);
+    this.connSubs.clear();
+    this.pendingSubs.clear();
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    this.rejectReady(new Error(`MQTT disconnected (${reason})`));
+    try {
+      ws.close();
+    } catch {}
+    if (this.closed) return;
+    const delay = this.reconnectDelay;
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, 5000);
+    console.error(`[mqtt] disconnected (${reason}), reconnect in ${delay} ms`);
+    this.scheduleReconnect(delay);
+  }
+
+  scheduleReconnect(delay) {
+    if (this.closed || this.reconnectTimer) return;
+    const wait = typeof delay === "number" ? delay : this.reconnectDelay;
+    if (typeof delay !== "number") this.reconnectDelay = Math.min(this.reconnectDelay * 2, 5000);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.ws) this.connect();
+    }, wait);
+  }
+
+  sendSubscribe(topic) {
+    if (!this.ws || !this.connected || this.connSubs.has(topic)) return;
+    const id = this.packetId++;
+    if (this.packetId > 65535) this.packetId = 1;
+    this.connSubs.add(topic);
+    this.pendingSubs.set(id, topic);
+    const body = Buffer.concat([u16(id), mqttString(topic), Buffer.from([0])]);
+    try {
+      this.ws.send(packet(8, 2, body));
+    } catch {
+      this.drop(this.ws, "subscribe-send-failed");
+    }
+  }
+
+  maybeReady() {
+    if (!this.connected || this.ready || this.pendingSubs.size > 0 || !this.readyResolve) return;
+    this.ready = true;
+    const resolve = this.readyResolve;
+    this.readyResolve = null;
+    this.readyReject = null;
+    log(`[mqtt] subscriptions ready (${this.connSubs.size})`);
+    resolve();
+    if (this.onReady) {
+      try {
+        this.onReady();
+      } catch (e) {
+        console.error("[mqtt] onReady error:", e && e.message ? e.message : e);
+      }
+    }
+  }
+
   parse() {
+    const ws = this.ws;
     let buf = this.buffer;
     while (buf.length > 1) {
       let mult = 1;
@@ -190,19 +293,43 @@ class MqttClient {
       const type = header >> 4;
 
       if (type === 2) {
+        const rc = body.length >= 2 ? body[1] : -1;
+        if (rc !== 0) {
+          this.drop(ws, "connack-" + rc);
+          return;
+        }
         this.connected = true;
         this.reconnectDelay = 500;
         log("[mqtt] connected");
-        for (const topic of this.subscribeTopics) this.subscribe(topic);
-        if (this.readyResolve) this.readyResolve();
+        for (const topic of this.subscribeTopics) this.sendSubscribe(topic);
+        if (this.ws !== ws) return;
         if (this.pingTimer) clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => {
-          if (this.ws && this.connected) {
+          if (this.ws === ws && this.connected) {
             try {
-              this.ws.send(new Uint8Array([0xc0, 0x00]));
-            } catch {}
+              ws.send(new Uint8Array([0xc0, 0x00]));
+            } catch {
+              this.drop(ws, "ping-send-failed");
+            }
           }
-        }, 25000);
+        }, MQTT_PING_MS);
+        this.maybeReady();
+      } else if (type === 9) {
+        if (body.length < 3) {
+          this.drop(ws, "bad-suback");
+          return;
+        }
+        const pid = body.readUInt16BE(0);
+        let failed = false;
+        for (let i = 2; i < body.length; i++) {
+          if (body[i] === 0x80) failed = true;
+        }
+        if (failed) {
+          this.drop(ws, "suback-failed");
+          return;
+        }
+        this.pendingSubs.delete(pid);
+        this.maybeReady();
       } else if (type === 3) {
         if (body.length < 2) continue;
         const topicLen = (body[0] << 8) | body[1];
@@ -211,39 +338,96 @@ class MqttClient {
         const qos = (header >> 1) & 3;
         if (qos > 0) payload = payload.subarray(2);
         this.onMessage(topic, payload);
+        if (this.ws !== ws) return;
       }
     }
-    this.buffer = buf;
+    if (this.ws === ws) this.buffer = buf;
   }
 
   subscribe(topic) {
     if (!this.subscribeTopics.includes(topic)) this.subscribeTopics.push(topic);
-    if (!this.ws || !this.connected) return;
-    const id = this.packetId++;
-    if (this.packetId > 65535) this.packetId = 1;
-    const body = Buffer.concat([u16(id), mqttString(topic), Buffer.from([0])]);
-    this.ws.send(packet(8, 2, body));
+    if (this.connected) this.sendSubscribe(topic);
   }
 
-  async publish(topic, text) {
+  isReady() {
+    return !!(this.ready && this.connected && this.ws);
+  }
+
+  async publish(topic, text, opts) {
     await this.readyPromise;
+    const ws = this.ws;
+    if (!ws || !this.connected) throw new Error("MQTT not connected");
+    const flags = opts && opts.retain ? 1 : 0;
     const body = Buffer.concat([mqttString(topic), Buffer.from(text, "utf8")]);
-    const pkt = packet(3, 0, body);
     try {
-      this.ws.send(pkt);
-    } catch {
-      await this.readyPromise;
-      this.ws.send(pkt);
+      ws.send(packet(3, flags, body));
+    } catch (e) {
+      this.drop(ws, "send-failed");
+      throw e;
+    }
+  }
+
+  close() {
+    this.closed = true;
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    const ws = this.ws;
+    this.ws = null;
+    this.connected = false;
+    this.ready = false;
+    this.rejectReady(new Error("MQTT client closed"));
+    if (ws) {
+      try {
+        ws.close();
+      } catch {}
     }
   }
 }
 
 /* ----------------------------- Очередь ----------------------------- */
 
+let mqtt = null; // MQTT-клиент создаётся в конце файла
 const queue = [];
 const names = new Map(); // id -> имя гостя
-let active = null; // { id, token, startedAt, lastActivity, sessionId }
-let vip = null; // { id, token, startedAt, sessionId }
+const publicIds = new Map(); // id -> анонимный публичный id (для retained-снимка)
+let active = null; // { id, token, marker, startedAt, lastActivity, sessionId }
+let vip = null; // { id, token, marker, startedAt, sessionId }
+let snapshotSeq = 0;
+let snapshotTimer = null;
+let snapshotLastAt = 0;
+let shuttingDown = false;
+
+const newMarker = () => randomBytes(6).toString("hex");
+const newPublicId = () => "a-" + randomBytes(6).toString("hex");
+
+function cleanPublicId(value) {
+  if (typeof value !== "string") return "";
+  const v = value.trim();
+  return /^[A-Za-z0-9_-]{4,40}$/.test(v) ? v : "";
+}
+
+function ensurePublicId(id, preferred) {
+  const wanted = cleanPublicId(preferred);
+  let pid = wanted || publicIds.get(id) || newPublicId();
+  for (const [otherId, otherPid] of publicIds) {
+    if (otherId !== id && otherPid === pid) {
+      pid = newPublicId();
+      break;
+    }
+  }
+  publicIds.set(id, pid);
+  return pid;
+}
 
 function cleanName(value) {
   if (typeof value !== "string") return "";
@@ -258,6 +442,58 @@ function nameOf(id) {
   return names.get(id) || "Гость";
 }
 
+// Публичный снимок очереди для retained-топика. Без токенов, личных id и имён
+// кроме ника активного гостя (он и так показывается в интерфейсе).
+function publicState() {
+  const t = now();
+  return {
+    v: 1,
+    seq: ++snapshotSeq,
+    now: t,
+    expiresAt: t + SNAPSHOT_TTL_MS,
+    queue: queue.map((id) => ensurePublicId(id)),
+    active: active
+      ? {
+          id: ensurePublicId(active.id),
+          name: nameOf(active.id),
+          marker: active.marker,
+          turnEndsAt: active.startedAt + TURN_SECONDS * 1000,
+          afkEndsAt: active.lastActivity + AFK_SECONDS * 1000,
+        }
+      : null,
+    vipActive: !!vip,
+    vipId: vip ? ensurePublicId(vip.id) : null,
+    vipMarker: vip ? vip.marker : null,
+    turnSeconds: TURN_SECONDS,
+    afkSeconds: AFK_SECONDS,
+  };
+}
+
+async function publishSnapshot() {
+  if (!mqtt || shuttingDown || !mqtt.isReady()) return;
+  try {
+    await mqtt.publish(TOPIC_QUEUE, JSON.stringify(publicState()), { retain: true });
+    snapshotLastAt = now();
+  } catch (e) {
+    console.error("[queue] snapshot publish failed:", e && e.message ? e.message : e);
+    if (!snapshotTimer && !shuttingDown) {
+      snapshotTimer = setTimeout(() => {
+        snapshotTimer = null;
+        scheduleSnapshot(0);
+      }, 2000);
+    }
+  }
+}
+
+function scheduleSnapshot(delay) {
+  if (!mqtt || shuttingDown || snapshotTimer) return;
+  const wait = typeof delay === "number" ? Math.max(0, delay) : Math.max(0, 250 - (now() - snapshotLastAt));
+  snapshotTimer = setTimeout(() => {
+    snapshotTimer = null;
+    publishSnapshot();
+  }, wait);
+}
+
 try {
   const saved = JSON.parse(readFileSync(STATE_FILE, "utf8"));
   if (Array.isArray(saved.queue)) {
@@ -269,9 +505,17 @@ try {
       if (n) names.set(String(id).slice(0, 80), n);
     }
   }
+  if (saved.publicIds && typeof saved.publicIds === "object") {
+    for (const [id, pub] of Object.entries(saved.publicIds)) {
+      const pid = cleanPublicId(pub);
+      const key = String(id).slice(0, 80);
+      if (pid && queue.includes(key)) publicIds.set(key, pid);
+    }
+  }
+  for (const id of queue) ensurePublicId(id);
   if (queue.length) log(`[queue] restored ${queue.length} player(s) from ${STATE_FILE}`);
 } catch {}
-saveState();
+promote();
 
 function saveState() {
   try {
@@ -280,10 +524,13 @@ function saveState() {
     const savedNames = {};
     for (const id of queue) if (names.has(id)) savedNames[id] = names.get(id);
     if (active && names.has(active.id)) savedNames[active.id] = names.get(active.id);
-    writeFileSync(STATE_FILE, JSON.stringify({ queue, policy, names: savedNames }), "utf8");
+    const savedPublic = {};
+    for (const id of queue) savedPublic[id] = ensurePublicId(id);
+    writeFileSync(STATE_FILE, JSON.stringify({ queue, policy, names: savedNames, publicIds: savedPublic }), "utf8");
   } catch (e) {
     console.error("[queue] cannot save state:", e.message);
   }
+  scheduleSnapshot();
 }
 
 const publish = (msg) => mqtt.publish(TOPIC_RES, JSON.stringify(msg));
@@ -292,16 +539,21 @@ function stateFor(id) {
   const pos = queue.indexOf(id);
   let myRole = "none";
   let myToken = null;
+  let myMarker = null;
   if (active && active.id === id) {
     myRole = "active";
     myToken = active.token;
+    myMarker = active.marker;
   } else if (vip && vip.id === id) {
     myRole = "vip";
     myToken = vip.token;
+    myMarker = vip.marker;
   } else if (pos >= 0) {
     myRole = "queued";
   }
   return {
+    // Поля для совместимости со старым сайтом, который ещё может быть на Netlify.
+    // Новый клиент берёт публичное состояние из retained-снимка TOPIC_QUEUE.
     queue: queue.slice(),
     position: pos >= 0 ? pos + 1 : 0,
     active: active
@@ -316,6 +568,8 @@ function stateFor(id) {
     paused: !!vip && !!queue.length,
     myRole,
     myToken,
+    myMarker,
+    myPublicId: publicIds.get(id) || null,
     turnSeconds: TURN_SECONDS,
     afkSeconds: AFK_SECONDS,
   };
@@ -365,8 +619,16 @@ function promote() {
   if (active || vip) return;
   while (queue.length) {
     const id = queue.shift();
-    if (id === (active && active.id) || id === (vip && vip.id)) continue;
-    active = { id, token: newToken(), startedAt: now(), lastActivity: now(), sessionId: null };
+    if (!id) continue;
+    active = {
+      id,
+      token: newToken(),
+      marker: newMarker(),
+      startedAt: now(),
+      lastActivity: now(),
+      sessionId: null,
+    };
+    ensurePublicId(id);
     saveState();
     log(`[queue] turn -> ${nameOf(id)} (${id})`);
     return;
@@ -380,6 +642,10 @@ async function endActive(reason, requeue = false, skipStop = false) {
   active = null;
   if (requeue) {
     if (!queue.includes(old.id)) queue.push(old.id);
+    ensurePublicId(old.id);
+  } else {
+    names.delete(old.id);
+    publicIds.delete(old.id);
   }
   saveState();
   // Игра остаётся запущенной: отключаем только зрителя, чтобы следующий в очереди продолжил.
@@ -389,7 +655,10 @@ async function endActive(reason, requeue = false, skipStop = false) {
 
 async function endVip() {
   if (!vip) return;
+  const old = vip;
   vip = null;
+  names.delete(old.id);
+  publicIds.delete(old.id);
   saveState();
   await cancelStream();
   promote();
@@ -414,10 +683,13 @@ async function handleQueueApi(msg) {
     const name = cleanName(body.name);
     if (!name) return { status: 400, body: { error: "Введите имя" } };
     names.set(id, name);
+    ensurePublicId(id, body.pub);
     if (!queue.includes(id) && !(active && active.id === id) && !(vip && vip.id === id)) {
       queue.push(id);
       log(`[queue] ${name} (${id}) joined (pos ${queue.length})`);
     }
+    // promote() сам сохранит состояние, если очередь была пуста; иначе сохраняем здесь.
+    if (active || vip) saveState();
     promote();
     return { status: 200, body: stateFor(id) };
   }
@@ -430,7 +702,10 @@ async function handleQueueApi(msg) {
     } else if (vip && (vip.token === token || vip.id === id)) {
       await endVip();
     } else {
-      if (!queue.includes(id) && !(active && active.id === id) && !(vip && vip.id === id)) names.delete(id);
+      if (!queue.includes(id) && !(active && active.id === id) && !(vip && vip.id === id)) {
+        names.delete(id);
+        publicIds.delete(id);
+      }
       saveState();
     }
     return { status: 200, body: stateFor(id) };
@@ -439,6 +714,7 @@ async function handleQueueApi(msg) {
   if (action === "activity") {
     if (active && active.token === token && active.id === id) {
       active.lastActivity = now();
+      scheduleSnapshot();
     }
     return { status: 200, body: { ok: true } };
   }
@@ -453,16 +729,23 @@ async function handleQueueApi(msg) {
       return { status: 401, body: { error: "Неверный пароль" } };
     }
     const vipId = id || "vip-" + randomBytes(4).toString("hex");
+    ensurePublicId(vipId, body.pub);
     const qi = queue.indexOf(vipId);
     if (qi >= 0) queue.splice(qi, 1);
     const oldSessions = new Set();
-    if (vip && vip.sessionId) oldSessions.add(vip.sessionId);
+    if (vip) {
+      if (vip.sessionId) oldSessions.add(vip.sessionId);
+      if (vip.id !== vipId) {
+        names.delete(vip.id);
+        publicIds.delete(vip.id);
+      }
+    }
     if (active) {
       if (active.sessionId) oldSessions.add(active.sessionId);
-      if (!queue.includes(active.id)) queue.push(active.id);
+      if (active.id !== vipId && !queue.includes(active.id)) queue.push(active.id);
       active = null;
     }
-    vip = { id: vipId, token: newToken(), startedAt: now(), sessionId: null };
+    vip = { id: vipId, token: newToken(), marker: newMarker(), startedAt: now(), sessionId: null };
     saveState();
     // Игру гостя не закрываем: отключаем только зрителей, чтобы VIP подключился к той же игре.
     for (const sid of oldSessions) await stopViewer(sid);
@@ -591,7 +874,10 @@ async function handleRequest(msg) {
         return;
       }
       if (method === "POST" && msg.path === "/api/host/stream/webrtc") {
-        if (role === "active") active.lastActivity = now();
+        if (role === "active" && active) {
+          active.lastActivity = now();
+          scheduleSnapshot();
+        }
       }
       if (msg.path.startsWith("/api/host/cancel") && role !== "vip") {
         const text = JSON.stringify({
@@ -667,8 +953,8 @@ async function handleRequest(msg) {
       let chunks = 0;
       const emitLine = async (line) => {
         if (!line.trim()) return;
-        chunks++;
-        await publish({ id: msg.id, chunkText: line + "\n" });
+        // seq позволяет браузеру заметить потерю/перестановку чанка и прервать стрим.
+        await publish({ id: msg.id, chunkText: line + "\n", seq: chunks++ });
       };
       while (true) {
         const { done, value } = await reader.read();
@@ -683,7 +969,7 @@ async function handleRequest(msg) {
       }
       lineBuf += dec.decode();
       await emitLine(lineBuf);
-      await publish({ id: msg.id, done: true });
+      await publish({ id: msg.id, done: true, seq: chunks });
       log(`${method} ${msg.path} -> stream ${res.status} (${chunks} lines, ${Date.now() - started} ms)`);
     } else {
       const ab = Buffer.from(await res.arrayBuffer());
@@ -715,10 +1001,27 @@ async function handleRequest(msg) {
 // обменивается offer/answer/candidates и открывает DataChannel. Если канал
 // открылся — прямое P2P-соединение с ПК из сети гостя работает.
 
-const probes = new Map(); // id -> { pc, timer, finished, remoteSet, pendingCandidates }
+const probes = new Map(); // id -> { pc, timer, finished, remoteSet, pendingCandidates, answerSdp }
 
 function publishProbe(msg) {
   return mqtt.publish(TOPIC_PROBE_RES, JSON.stringify(msg));
+}
+
+function createProbeSession(id) {
+  const s = {
+    id,
+    pc: null,
+    timer: null,
+    finished: false,
+    remoteSet: false,
+    pendingCandidates: [],
+    answerSdp: null,
+  };
+  s.timer = setTimeout(() => {
+    failProbe(id, "timeout").catch(() => {});
+  }, PROBE_TIMEOUT_MS);
+  probes.set(id, s);
+  return s;
 }
 
 function closeProbe(id) {
@@ -726,9 +1029,11 @@ function closeProbe(id) {
   if (!s) return;
   probes.delete(id);
   clearTimeout(s.timer);
-  try {
-    s.pc.close();
-  } catch {}
+  if (s.pc) {
+    try {
+      s.pc.close();
+    } catch {}
+  }
 }
 
 async function failProbe(id, reason) {
@@ -739,6 +1044,17 @@ async function failProbe(id, reason) {
   log(`[probe] ${id} failed: ${reason}`);
   try {
     await publishProbe({ id, kind: "result", ok: false, error: reason });
+  } catch {}
+}
+
+async function succeedProbe(id) {
+  const s = probes.get(id);
+  if (!s || s.finished) return;
+  s.finished = true;
+  log(`[probe] ${id} connected`);
+  closeProbe(id);
+  try {
+    await publishProbe({ id, kind: "result", ok: true });
   } catch {}
 }
 
@@ -767,7 +1083,19 @@ async function handleProbeMessage(payload) {
   const id = m.id;
 
   if (m.kind === "hello") {
+    const existing = probes.get(id);
+    if (!existing) {
+      if (probes.size >= PROBE_MAX) {
+        await publishProbe({ id, kind: "result", ok: false, error: "busy" });
+        return;
+      }
+      createProbeSession(id);
+    }
+    // Повторный hello (потерялся config) не создаёт новую сессию и не сбрасывает её таймер.
     await publishProbe({ id, kind: "config", iceServers: PROBE_ICE_SERVERS, timeoutMs: PROBE_TIMEOUT_MS });
+    if (existing && existing.answerSdp) {
+      await publishProbe({ id, kind: "answer", sdp: existing.answerSdp });
+    }
     return;
   }
   if (m.kind === "cancel" || m.kind === "bye") {
@@ -780,9 +1108,18 @@ async function handleProbeMessage(payload) {
   }
   if (m.kind !== "offer") return;
   if (typeof m.sdp !== "string" || m.sdp.length > 30000) return;
-  if (probes.has(id)) return;
-  if (probes.size >= PROBE_MAX) {
-    await publishProbe({ id, kind: "result", ok: false, error: "busy" });
+
+  let s = probes.get(id);
+  if (!s) {
+    if (probes.size >= PROBE_MAX) {
+      await publishProbe({ id, kind: "result", ok: false, error: "busy" });
+      return;
+    }
+    s = createProbeSession(id);
+  }
+  if (s.pc) {
+    // Повторный offer (например, после повтора hello): просто повторяем готовый answer.
+    if (s.answerSdp) await publishProbe({ id, kind: "answer", sdp: s.answerSdp });
     return;
   }
 
@@ -790,15 +1127,10 @@ async function handleProbeMessage(payload) {
   try {
     pc = new RTCPeerConnection({ iceServers: PROBE_ICE_SERVERS });
   } catch {
-    await publishProbe({ id, kind: "result", ok: false, error: "unavailable" });
+    await failProbe(id, "unavailable");
     return;
   }
-
-  const s = { pc, timer: null, finished: false, remoteSet: false, pendingCandidates: [] };
-  probes.set(id, s);
-  s.timer = setTimeout(() => {
-    failProbe(id, "timeout").catch(() => {});
-  }, PROBE_TIMEOUT_MS);
+  s.pc = pc;
 
   pc.onicecandidate = (e) => {
     const c = e.candidate;
@@ -821,9 +1153,8 @@ async function handleProbeMessage(payload) {
     };
     try {
       dc.stateChanged.subscribe((state) => {
-        if (state === "open" && !s.finished) {
-          log(`[probe] ${id} connected`);
-          publishProbe({ id, kind: "result", ok: true }).catch(() => {});
+        if (state === "open" && !s.finished && probes.get(id) === s) {
+          succeedProbe(id).catch(() => {});
         }
       });
     } catch {}
@@ -836,6 +1167,7 @@ async function handleProbeMessage(payload) {
 
   try {
     await pc.setRemoteDescription({ type: "offer", sdp: m.sdp });
+    if (s.finished || probes.get(id) !== s) return;
     s.remoteSet = true;
     const pending = s.pendingCandidates.splice(0);
     for (const c of pending) {
@@ -845,32 +1177,72 @@ async function handleProbeMessage(payload) {
     }
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    if (s.finished) return;
-    await publishProbe({ id, kind: "answer", sdp: pc.localDescription.sdp });
+    if (s.finished || probes.get(id) !== s) return;
+    const sdp = pc.localDescription.sdp;
+    s.answerSdp = sdp;
+    await publishProbe({ id, kind: "answer", sdp });
   } catch {
-    await failProbe(id, "offer-failed");
+    if (!s.finished) await failProbe(id, "offer-failed");
   }
 }
 
-const mqtt = new MqttClient(MQTT_URL, (topic, payload) => {
-  if (topic === TOPIC_PROBE_REQ) {
-    handleProbeMessage(payload).catch((err) => console.error("[probe] handler error:", err));
-    return;
-  }
-  if (topic !== TOPIC_REQ) return;
-  let msg;
-  try {
-    msg = JSON.parse(decoder.decode(payload));
-  } catch {
-    return;
-  }
-  handleRequest(msg).catch((err) => console.error("[bridge] handler error:", err));
-});
+mqtt = new MqttClient(
+  MQTT_URL,
+  (topic, payload) => {
+    if (topic === TOPIC_PROBE_REQ) {
+      handleProbeMessage(payload).catch((err) => console.error("[probe] handler error:", err));
+      return;
+    }
+    if (topic !== TOPIC_REQ) return;
+    let msg;
+    try {
+      msg = JSON.parse(decoder.decode(payload));
+    } catch {
+      return;
+    }
+    handleRequest(msg).catch((err) => console.error("[bridge] handler error:", err));
+  },
+  () => scheduleSnapshot(0),
+);
 
 mqtt.subscribe(TOPIC_REQ);
 mqtt.subscribe(TOPIC_PROBE_REQ);
+
+// Периодический retained-снимок: обновляет часы клиентов и не даёт снимку «протухнуть».
+setInterval(() => {
+  if (mqtt.isReady()) publishSnapshot();
+}, SNAPSHOT_EVERY_MS);
+
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (snapshotTimer) {
+    clearTimeout(snapshotTimer);
+    snapshotTimer = null;
+  }
+  log(`[bridge] ${signal}: clearing queue snapshot and stopping`);
+  try {
+    if (mqtt.isReady()) {
+      await Promise.race([
+        mqtt.publish(TOPIC_QUEUE, "", { retain: true }),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  } catch {}
+  try {
+    mqtt.close();
+  } catch {}
+  process.exit(0);
+}
+
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+if (process.platform === "win32") process.on("SIGBREAK", () => shutdown("SIGBREAK"));
+
 log("Moonlight Web Stream MQTT bridge + queue");
 log("  target :", TARGET, "| forwarded user:", FORWARDED_USER);
 log("  topic  :", TOPIC_BASE);
 log("  queue  : turn", TURN_SECONDS, "s, AFK", AFK_SECONDS, "s, password:", QUEUE_PASSWORD);
+log("  queue push:", TOPIC_QUEUE, "every", SNAPSHOT_EVERY_MS, "ms, ttl", SNAPSHOT_TTL_MS, "ms");
 log("  probe  : timeout", PROBE_TIMEOUT_MS, "ms, max", PROBE_MAX, "| ice:", JSON.stringify(PROBE_ICE_SERVERS));

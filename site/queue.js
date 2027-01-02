@@ -5,20 +5,43 @@
   var HOST_ID = 1317501;
   var APP_ID = 440826791;
   var KEY = "mwsClientId";
+  var PUB_KEY = "mwsPublicId";
   var NAME_KEY = "mwsPlayerName";
+  var TOPIC_BASE = window.__MWS_MQTT_TOPIC_BASE__ || "keksplay/mws/afh0t0246be8kgn90nynfyw8mm";
+  var TOPIC_QUEUE = TOPIC_BASE + "/queue";
+  var OFFLINE_PREFIX = "Нет связи с ПК";
+  var OFFLINE_TEXT = OFFLINE_PREFIX + ". Проверьте, запущен ли мост (pc/start-bridge.cmd).";
+
+  function randomHex(bytes) {
+    var a = new Uint8Array(bytes);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(a);
+    else for (var i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256);
+    return Array.from(a, function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+  }
 
   var id = localStorage.getItem(KEY);
   if (!id) {
-    var a = new Uint8Array(6);
-    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(a);
-    else for (var i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256);
-    id = "p-" + Array.from(a, function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+    id = "p-" + randomHex(6);
     localStorage.setItem(KEY, id);
+  }
+
+  // Публичный анонимный id для снимка очереди (не совпадает с id и не даёт прав).
+  var pub = localStorage.getItem(PUB_KEY);
+  if (!pub) {
+    pub = "a-" + randomHex(6);
+    try { localStorage.setItem(PUB_KEY, pub); } catch (e) {}
   }
 
   var $ = function (el) { return document.getElementById(el); };
   var launching = false;
   var probeBusy = false;
+  var joining = false;
+  var syncing = false;
+  var lastSyncAt = 0;
+  var snapshot = null;
+  var personal = null;
+  var startedAt = Date.now();
+  var offlineShown = false;
 
   function getPlayerName() {
     return String($("nameInput").value || "").replace(/\s+/g, " ").trim().slice(0, 24);
@@ -46,21 +69,46 @@
     return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
   }
 
-  function short(id) {
-    return id && id.length > 12 ? id.slice(0, 10) + "…" : (id || "—");
+  function short(value) {
+    return value && value.length > 12 ? value.slice(0, 10) + "…" : (value || "—");
   }
 
-  function openStream(token) {
+  function serverNow() {
+    if (!snapshot) return 0;
+    return snapshot.now + (Date.now() - snapshot.receivedAt);
+  }
+
+  function snapshotFresh() {
+    return !!(snapshot && serverNow() <= snapshot.expiresAt);
+  }
+
+  function showConnectionError() {
+    var cur = $("netErr").textContent;
+    if (!cur || cur.indexOf(OFFLINE_PREFIX) === 0) $("netErr").textContent = OFFLINE_TEXT;
+  }
+
+  function clearConnectionError() {
+    if ($("netErr").textContent.indexOf(OFFLINE_PREFIX) === 0) $("netErr").textContent = "";
+  }
+
+  function openStream(token, marker) {
     if (launching) return;
     launching = true;
     window.location.href =
-      "stream.html?hostId=" + HOST_ID + "&appId=" + APP_ID + "&token=" + encodeURIComponent(token);
+      "stream.html?hostId=" + HOST_ID +
+      "&appId=" + APP_ID +
+      "&token=" + encodeURIComponent(token) +
+      "&pub=" + encodeURIComponent(pub) +
+      "&sid=" + encodeURIComponent(marker || "");
   }
 
-  function openAppPicker(token) {
+  function openAppPicker(token, marker) {
     if (launching) return;
     launching = true;
-    window.location.href = "apps.html?token=" + encodeURIComponent(token);
+    window.location.href =
+      "apps.html?token=" + encodeURIComponent(token) +
+      "&pub=" + encodeURIComponent(pub) +
+      "&sid=" + encodeURIComponent(marker || "");
   }
 
   function closeAdmin() {
@@ -75,40 +123,125 @@
     setTimeout(function () { $("pwInput").focus(); }, 30);
   }
 
-  function render(st) {
-    if (st.myToken && (st.myRole === "active" || st.myRole === "vip")) {
-      $("statusBox").innerHTML =
-        '<div class="row"><span class="k">Доступ</span><span class="v turn">Разрешён</span></div>' +
-        '<div class="row"><span class="k">Режим</span><span class="v">' +
-        (st.myRole === "vip" ? "По паролю, без таймера" : "Ваш ход") + "</span></div>";
-      $("joinBtn").disabled = true;
-      $("leaveBtn").classList.add("hidden");
-      if (st.myRole === "vip") openAppPicker(st.myToken);
-      else openStream(st.myToken);
+  function applyPersonal(st) {
+    if (!st || typeof st.myRole === "undefined") return;
+    personal = st;
+    if (st.myPublicId && st.myPublicId !== pub) {
+      pub = st.myPublicId;
+      try { localStorage.setItem(PUB_KEY, pub); } catch (e) {}
+    }
+    if (st.myRole === "active" && st.myToken) {
+      openStream(st.myToken, st.myMarker);
+      return;
+    }
+    if (st.myRole === "vip" && st.myToken) {
+      openAppPicker(st.myToken, st.myMarker);
+      return;
+    }
+    render();
+  }
+
+  function syncPersonal() {
+    if (syncing) return;
+    syncing = true;
+    lastSyncAt = Date.now();
+    api("state?id=" + encodeURIComponent(id), "GET")
+      .then(function (res) {
+        if (res.status === 200) {
+          clearConnectionError();
+          applyPersonal(res.data);
+        }
+      })
+      .catch(function () {
+        showConnectionError();
+      })
+      .then(function () {
+        syncing = false;
+        render();
+      });
+  }
+
+  // Персональный токен/роль не кладём в публичный retained-снимок: запрашиваем
+  // /api/queue/state только когда снимок говорит, что наша роль изменилась.
+  function roleFromSnapshot() {
+    if (!snapshot) return "none";
+    if (snapshot.active && snapshot.active.id === pub) return "active";
+    if (snapshot.vipActive && snapshot.vipId === pub) return "vip";
+    if (snapshot.queue.indexOf(pub) >= 0) return "queued";
+    return "none";
+  }
+
+  function maybeSyncFromSnapshot() {
+    if (syncing || !snapshotFresh()) return;
+    if (Date.now() - lastSyncAt < 1500) return;
+    var current = personal && personal.myRole ? personal.myRole : "none";
+    if (current !== roleFromSnapshot()) syncPersonal();
+  }
+
+  function onSnapshot(text) {
+    var m;
+    try {
+      m = JSON.parse(text);
+    } catch (e) {
+      return;
+    }
+    if (!m || m.v !== 1 || typeof m.now !== "number" || typeof m.expiresAt !== "number" || !Array.isArray(m.queue)) {
+      return;
+    }
+    m.receivedAt = Date.now();
+    snapshot = m;
+    if (snapshotFresh()) clearConnectionError();
+    render();
+    maybeSyncFromSnapshot();
+  }
+
+  function render() {
+    if (personal && (personal.myRole === "active" || personal.myRole === "vip") && personal.myToken) {
+      if (personal.myRole === "active") openStream(personal.myToken, personal.myMarker);
+      else openAppPicker(personal.myToken, personal.myMarker);
       return;
     }
 
-    $("stActive").textContent = st.vipActive
-      ? "VIP (по паролю)"
-      : st.active
-      ? st.active.name || short(st.active.id)
-      : "никто — свободно";
-    $("stTimers").textContent = st.vipActive
-      ? "без таймера"
-      : st.active
-      ? fmt(st.active.remainingSec) + " / AFK " + fmt(st.active.afkRemainingSec)
-      : "—";
-    $("stQueue").textContent = String(st.queue.length);
-    $("stPos").textContent = st.position > 0 ? "№" + st.position : "не в очереди";
+    var fresh = snapshotFresh();
+    if (fresh) {
+      var active = snapshot.active;
+      $("stActive").textContent = snapshot.vipActive
+        ? "VIP (по паролю)"
+        : active
+        ? active.name || short(active.id)
+        : "никто — свободно";
+      $("stTimers").textContent = snapshot.vipActive
+        ? "без таймера"
+        : active
+        ? fmt(Math.ceil((active.turnEndsAt - serverNow()) / 1000)) +
+          " / AFK " +
+          fmt(Math.ceil((active.afkEndsAt - serverNow()) / 1000))
+        : "—";
+      $("stQueue").textContent = String(snapshot.queue.length);
+      var pos = snapshot.queue.indexOf(pub) + 1;
+      $("stPos").textContent = pos > 0 ? "№" + pos : "не в очереди";
+    } else {
+      $("stActive").textContent = "—";
+      $("stTimers").textContent = "—";
+      $("stQueue").textContent = "—";
+      $("stPos").textContent = "—";
+    }
 
-    var queued = st.myRole === "queued";
+    var queued = (fresh && snapshot.queue.indexOf(pub) >= 0) || !!(personal && personal.myRole === "queued");
     if (queued) {
       probeBusy = false;
+      joining = false;
       $("joinBtn").disabled = true;
       $("joinBtn").textContent = "Вы в очереди";
     } else if (probeBusy) {
       $("joinBtn").disabled = true;
       $("joinBtn").textContent = "Проверка соединения…";
+    } else if (joining) {
+      $("joinBtn").disabled = true;
+      $("joinBtn").textContent = "Встаём в очередь…";
+    } else if (launching) {
+      $("joinBtn").disabled = true;
+      $("joinBtn").textContent = "Переход…";
     } else {
       $("joinBtn").disabled = false;
       $("joinBtn").textContent = "Встать в очередь";
@@ -117,24 +250,37 @@
     $("leaveBtn").classList.toggle("hidden", !queued);
   }
 
-  function refresh() {
-    return api("state?id=" + encodeURIComponent(id), "GET").then(function (res) {
-      if (res.status === 200) {
-        if ($("netErr").textContent.indexOf("Нет связи с ПК") === 0) $("netErr").textContent = "";
-        render(res.data);
-      }
-    }).catch(function () {
-      $("netErr").textContent = "Нет связи с ПК. Проверьте, запущен ли мост (pc/start-bridge.cmd).";
-    });
+  function tick() {
+    if (snapshotFresh()) {
+      offlineShown = false;
+      clearConnectionError();
+    } else if (Date.now() - startedAt > 5000) {
+      offlineShown = true;
+      showConnectionError();
+    }
+    render();
+    maybeSyncFromSnapshot();
   }
 
   function sendJoin(name) {
-    return api("join", "POST", { id: id, name: name }).then(function (res) {
-      if (res.status === 200) render(res.data);
-      else $("netErr").textContent = res.data && res.data.error ? res.data.error : "Не удалось встать в очередь";
-    }).catch(function () {
-      $("netErr").textContent = "Нет связи с ПК. Проверьте, запущен ли мост (pc/start-bridge.cmd).";
-    });
+    joining = true;
+    render();
+    return api("join", "POST", { id: id, name: name, pub: pub })
+      .then(function (res) {
+        if (res.status === 200) {
+          clearConnectionError();
+          applyPersonal(res.data);
+        } else {
+          $("netErr").textContent = res.data && res.data.error ? res.data.error : "Не удалось встать в очередь";
+        }
+      })
+      .catch(function () {
+        showConnectionError();
+      })
+      .then(function () {
+        joining = false;
+        render();
+      });
   }
 
   function probeErrorText(code) {
@@ -154,7 +300,7 @@
   }
 
   function joinQueue() {
-    if (probeBusy) return;
+    if (probeBusy || joining || launching) return;
     var name = getPlayerName();
     if (!name) {
       $("netErr").textContent = "Введите имя, чтобы встать в очередь";
@@ -169,22 +315,19 @@
     }
     $("netErr").textContent = "";
     probeBusy = true;
-    $("joinBtn").disabled = true;
-    $("joinBtn").textContent = "Проверка соединения…";
-    window.__mwsProbe(16000).then(function (result) {
+    render();
+    // Таймаут проверки (25 с) и m.timeoutMs из config задаёт netcheck.js.
+    window.__mwsProbe().then(function (result) {
       probeBusy = false;
       if (result && result.ok) {
-        $("joinBtn").textContent = "Встать в очередь";
         sendJoin(name);
         return;
       }
-      $("joinBtn").disabled = false;
-      $("joinBtn").textContent = "Встать в очередь";
+      render();
       $("netErr").textContent = probeErrorText(result && result.error);
     }).catch(function () {
       probeBusy = false;
-      $("joinBtn").disabled = false;
-      $("joinBtn").textContent = "Встать в очередь";
+      render();
       $("netErr").textContent = probeErrorText("error");
     });
   }
@@ -199,7 +342,15 @@
 
   $("leaveBtn").addEventListener("click", function () {
     $("netErr").textContent = "";
-    api("leave", "POST", { id: id }).then(function () { refresh(); });
+    api("leave", "POST", { id: id }).then(function (res) {
+      if (res.status === 200) {
+        probeBusy = false;
+        joining = false;
+        applyPersonal(res.data);
+      }
+    }).catch(function () {
+      showConnectionError();
+    });
   });
 
   $("adminBtn").addEventListener("click", openAdmin);
@@ -219,15 +370,16 @@
       $("err").textContent = "Введите пароль";
       return;
     }
-    api("password", "POST", { id: id, password: pw }).then(function (res) {
+    api("password", "POST", { id: id, password: pw, pub: pub }).then(function (res) {
       if (res.status === 200) {
         $("pwInput").value = "";
-        render(res.data);
+        clearConnectionError();
+        applyPersonal(res.data);
       } else {
         $("err").textContent = res.data && res.data.error ? res.data.error : "Неверный пароль";
       }
     }).catch(function () {
-      $("err").textContent = "Нет связи с ПК";
+      $("err").textContent = OFFLINE_PREFIX;
     });
   });
 
@@ -235,6 +387,7 @@
     if (e.key === "Enter") $("pwBtn").click();
   });
 
-  refresh();
-  setInterval(refresh, 2000);
+  if (window.__mwsMqtt) window.__mwsMqtt.subscribe(TOPIC_QUEUE, onSnapshot);
+  syncPersonal();
+  setInterval(tick, 500);
 })();

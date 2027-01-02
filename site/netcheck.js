@@ -10,6 +10,10 @@
   var TOPIC_REQ = TOPIC_BASE + "/probe/req";
   var TOPIC_RES = TOPIC_BASE + "/probe/res";
 
+  var DEFAULT_TIMEOUT_MS = 25000;
+  var CONFIG_TIMEOUT_MS = 10000;
+  var HELLO_RETRY_MS = 1500;
+
   function randomId() {
     var a = new Uint8Array(8);
     if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(a);
@@ -17,6 +21,12 @@
     var s = "";
     for (var j = 0; j < a.length; j++) s += a[j].toString(16).padStart(2, "0");
     return "probe-" + s;
+  }
+
+  function clampTimeout(value, fallback) {
+    var n = Number(value);
+    if (!isFinite(n) || n <= 0) n = fallback;
+    return Math.max(5000, Math.min(60000, Math.round(n)));
   }
 
   function probe(timeoutMs) {
@@ -31,12 +41,18 @@
       }
       var mqtt = window.__mwsMqtt;
       var id = randomId();
-      var limit = Math.max(5000, Math.min(30000, Number(timeoutMs) || 16000));
+      var startedAt = Date.now();
+      var limit = clampTimeout(timeoutMs, DEFAULT_TIMEOUT_MS);
+      var totalDeadline = startedAt + limit;
       var pc = null;
       var dc = null;
       var finished = false;
+      var gotConfig = false;
+      var helloBusy = false;
+      var answerPending = false;
       var haveRemote = false;
       var pendingRemote = [];
+      var helloTimer = null;
       var configTimer = null;
       var timer = null;
 
@@ -44,7 +60,29 @@
         try {
           var p = mqtt.publish(TOPIC_REQ, JSON.stringify(obj));
           if (p && p.catch) p.catch(function () {});
-        } catch (e) {}
+          return p;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function stopHello() {
+        if (helloTimer) {
+          clearInterval(helloTimer);
+          helloTimer = null;
+        }
+      }
+
+      function armTotal() {
+        clearTimeout(timer);
+        var ms = totalDeadline - Date.now();
+        if (ms <= 0) {
+          finish(false, "timeout");
+          return;
+        }
+        timer = setTimeout(function () {
+          finish(false, "timeout");
+        }, ms);
       }
 
       function finish(ok, error) {
@@ -52,6 +90,7 @@
         finished = true;
         clearTimeout(timer);
         clearTimeout(configTimer);
+        stopHello();
         try {
           mqtt.unsubscribe(TOPIC_RES, onRes);
         } catch (e) {}
@@ -68,11 +107,18 @@
         resolve({ ok: !!ok, error: error || null });
       }
 
-      function startTimer(ms) {
-        clearTimeout(timer);
-        timer = setTimeout(function () {
-          finish(false, "timeout");
-        }, ms);
+      function sendHello() {
+        if (finished || helloBusy) return;
+        helloBusy = true;
+        var p = publish({ id: id, kind: "hello" });
+        if (p && p.then) {
+          var release = function () {
+            helloBusy = false;
+          };
+          p.then(release, release);
+        } else {
+          helloBusy = false;
+        }
       }
 
       function flushRemote() {
@@ -123,7 +169,6 @@
         dc.onmessage = function (ev) {
           if (ev && ev.data === "pong") finish(true, null);
         };
-        startTimer(limit);
         pc.createOffer()
           .then(function (offer) {
             return pc.setLocalDescription(offer);
@@ -148,18 +193,29 @@
         if (!m || m.id !== id) return;
 
         if (m.kind === "config") {
+          if (gotConfig) return;
+          gotConfig = true;
+          stopHello();
           clearTimeout(configTimer);
+          configTimer = null;
+          limit = clampTimeout(m.timeoutMs, limit);
+          totalDeadline = startedAt + limit;
+          armTotal();
+          if (finished) return;
           if (!pc) createPeer(m.iceServers);
           return;
         }
         if (m.kind === "answer") {
-          if (!pc || typeof m.sdp !== "string") return;
+          if (!pc || haveRemote || answerPending || typeof m.sdp !== "string") return;
+          answerPending = true;
           pc.setRemoteDescription({ type: "answer", sdp: m.sdp })
             .then(function () {
+              answerPending = false;
               haveRemote = true;
               flushRemote();
             })
             .catch(function () {
+              answerPending = false;
               finish(false, "answer-failed");
             });
           return;
@@ -170,16 +226,19 @@
           else addRemoteCandidate(m.candidate);
           return;
         }
-        if (m.kind === "result" && !m.ok) {
-          finish(false, m.error || "failed");
+        if (m.kind === "result") {
+          if (m.ok) finish(true, null);
+          else finish(false, m.error || "failed");
         }
       }
 
       mqtt.subscribe(TOPIC_RES, onRes);
-      publish({ id: id, kind: "hello" });
+      armTotal();
+      helloTimer = setInterval(sendHello, HELLO_RETRY_MS);
       configTimer = setTimeout(function () {
         finish(false, "bridge-timeout");
-      }, 5000);
+      }, CONFIG_TIMEOUT_MS);
+      sendHello();
     });
   }
 

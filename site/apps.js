@@ -4,7 +4,10 @@
 
   var HOST_ID = 1317501;
   var KEY = "mwsClientId";
+  var PUB_KEY = "mwsPublicId";
   var HIDDEN_APPS = ["virtual display", "desktop"];
+  var TOPIC_BASE = window.__MWS_MQTT_TOPIC_BASE__ || "keksplay/mws/afh0t0246be8kgn90nynfyw8mm";
+  var TOPIC_QUEUE = TOPIC_BASE + "/queue";
 
   var params = new URLSearchParams(window.location.search);
   var token = params.get("token") || "";
@@ -12,6 +15,11 @@
     window.location.replace("/");
     return;
   }
+  var marker = params.get("sid") || "";
+  var pub = params.get("pub") || "";
+  try {
+    if (!pub) pub = localStorage.getItem(PUB_KEY) || "";
+  } catch (e) {}
 
   var id = localStorage.getItem(KEY);
   if (!id) {
@@ -24,7 +32,8 @@
 
   var $ = function (el) { return document.getElementById(el); };
   var redirected = false;
-  var badCount = 0;
+  var snapshot = null;
+  var graceUntil = Date.now() + 4000;
 
   function backToLobby() {
     if (redirected) return;
@@ -40,7 +49,11 @@
     var link = document.createElement("a");
     link.className = "app-card";
     link.href =
-      "stream.html?hostId=" + HOST_ID + "&appId=" + encodeURIComponent(app.app_id) + "&token=" + encodeURIComponent(token);
+      "stream.html?hostId=" + HOST_ID +
+      "&appId=" + encodeURIComponent(app.app_id) +
+      "&token=" + encodeURIComponent(token) +
+      "&pub=" + encodeURIComponent(pub) +
+      "&sid=" + encodeURIComponent(marker);
 
     var thumb = document.createElement("div");
     thumb.className = "app-thumb";
@@ -85,14 +98,44 @@
       });
   }
 
+  function snapshotFresh() {
+    return !!(snapshot && snapshot.now + (Date.now() - snapshot.receivedAt) <= snapshot.expiresAt);
+  }
+
+  function validVipSession() {
+    return !!(pub && marker && snapshot.vipActive && snapshot.vipId === pub && snapshot.vipMarker === marker);
+  }
+
   function checkSession() {
+    if (!marker || !pub || !snapshot || !snapshotFresh()) return;
+    if (validVipSession()) return;
+    if (Date.now() < graceUntil) return;
+    backToLobby();
+  }
+
+  function onSnapshot(text) {
+    var m;
+    try {
+      m = JSON.parse(text);
+    } catch (e) {
+      return;
+    }
+    if (!m || m.v !== 1 || typeof m.now !== "number" || typeof m.expiresAt !== "number") return;
+    m.receivedAt = Date.now();
+    snapshot = m;
+    checkSession();
+  }
+
+  // Обратная совместимость со старыми ссылками без pub/sid: один раз проверяем токен.
+  function recoverSession() {
     return fetch("/api/queue/state?id=" + encodeURIComponent(id))
       .then(function (r) { return r.json(); })
       .then(function (st) {
-        if (!st || typeof st.myToken === "undefined") return;
-        if (st.myToken === token && st.myRole === "vip") {
-          badCount = 0;
-        } else if (++badCount >= 2) {
+        if (st && st.myRole === "vip" && st.myToken === token && st.myMarker) {
+          marker = st.myMarker;
+          if (st.myPublicId) pub = st.myPublicId;
+          checkSession();
+        } else {
           backToLobby();
         }
       })
@@ -112,6 +155,6 @@
   });
 
   loadApps();
-  checkSession();
-  setInterval(checkSession, 2500);
+  if (!marker || !pub) recoverSession();
+  if (window.__mwsMqtt) window.__mwsMqtt.subscribe(TOPIC_QUEUE, onSnapshot);
 })();

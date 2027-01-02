@@ -15,6 +15,10 @@
   var TOPIC_REQ = TOPIC_BASE + "/req";
   var TOPIC_RES = TOPIC_BASE + "/res";
 
+  var MQTT_PING_MS = 25000;
+  var MQTT_WATCHDOG_MS = 45000;
+  var REQUEST_RETRY_MS = 2500;
+
   if (window.__MWS_MQTT_SHIM__) return;
   window.__MWS_MQTT_SHIM__ = true;
 
@@ -90,30 +94,71 @@
   }
 
   function MqttBridge() {
+    var self = this;
     this.ws = null;
     this.connected = false;
+    this.ready = false;
     this.readyPromise = null;
     this.readyResolve = null;
+    this.readyReject = null;
     this.buffer = new Uint8Array(0);
     this.packetId = 1;
     this.reconnectDelay = 500;
+    this.reconnectTimer = null;
     this.pingTimer = null;
+    this.lastRecvAt = 0;
     this.onPublish = null;
+    this.onTransportClose = null;
     this.extraTopics = [];
+    this.connSubs = {}; // темы, подписка на которые отправлена на текущем соединении
+    this.pendingSubs = {}; // packetId -> тема (ждём SUBACK)
+    this.watchdogTimer = setInterval(function () {
+      if (self.ws && Date.now() - self.lastRecvAt > MQTT_WATCHDOG_MS) {
+        self.drop(self.ws, "watchdog");
+      }
+    }, 5000);
     this.connect();
   }
+
+  MqttBridge.prototype.rejectReady = function (err) {
+    if (!this.readyReject) return;
+    var reject = this.readyReject;
+    this.readyResolve = null;
+    this.readyReject = null;
+    reject(err);
+  };
+
+  MqttBridge.prototype.maybeReady = function () {
+    if (!this.connected || this.ready || !this.readyResolve) return;
+    for (var k in this.pendingSubs) {
+      if (Object.prototype.hasOwnProperty.call(this.pendingSubs, k)) return;
+    }
+    this.ready = true;
+    var resolve = this.readyResolve;
+    this.readyResolve = null;
+    this.readyReject = null;
+    resolve();
+  };
 
   MqttBridge.prototype.connect = function () {
     var self = this;
     self.connected = false;
-    self.readyPromise = new Promise(function (resolve) {
+    self.ready = false;
+    self.buffer = new Uint8Array(0);
+    self.connSubs = {};
+    self.pendingSubs = {};
+    self.readyPromise = new Promise(function (resolve, reject) {
       self.readyResolve = resolve;
+      self.readyReject = reject;
     });
+    // Никто может не ждать readyPromise в момент обрыва — не даём unhandledrejection.
+    self.readyPromise.catch(function () {});
 
     var ws;
     try {
       ws = new WebSocket(MQTT_URL, "mqtt");
     } catch (e) {
+      self.rejectReady(e);
       self.scheduleReconnect();
       return;
     }
@@ -121,16 +166,24 @@
     ws.binaryType = "arraybuffer";
 
     ws.onopen = function () {
+      if (self.ws !== ws) return;
+      self.lastRecvAt = Date.now();
       var clientId = randomId("mws-web");
       var body = concat([
         mqttString("MQTT"),
         new Uint8Array([4, 2, 0, 60]),
         mqttString(clientId),
       ]);
-      ws.send(packet(1, 0, body));
+      try {
+        ws.send(packet(1, 0, body));
+      } catch (e) {
+        self.drop(ws, "connect-send-failed");
+      }
     };
 
     ws.onmessage = function (ev) {
+      if (self.ws !== ws) return;
+      self.lastRecvAt = Date.now();
       self.buffer = concat([self.buffer, new Uint8Array(ev.data)]);
       self.parse();
     };
@@ -138,27 +191,61 @@
     ws.onerror = function () {};
 
     ws.onclose = function () {
-      if (self.ws !== ws) return;
-      self.connected = false;
-      self.ws = null;
-      if (self.pingTimer) {
-        clearInterval(self.pingTimer);
-        self.pingTimer = null;
-      }
-      self.scheduleReconnect();
+      self.drop(ws, "closed");
     };
+  };
+
+  MqttBridge.prototype.drop = function (ws, reason) {
+    if (!ws || this.ws !== ws) return;
+    this.ws = null;
+    this.connected = false;
+    this.ready = false;
+    this.buffer = new Uint8Array(0);
+    this.connSubs = {};
+    this.pendingSubs = {};
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    this.rejectReady(new Error("MQTT disconnected: " + reason));
+    try {
+      ws.close();
+    } catch (e) {}
+    if (this.onTransportClose) {
+      try {
+        this.onTransportClose(reason);
+      } catch (e) {}
+    }
+    this.scheduleReconnect();
   };
 
   MqttBridge.prototype.scheduleReconnect = function () {
     var self = this;
+    if (self.reconnectTimer) return;
     var delay = self.reconnectDelay;
     self.reconnectDelay = Math.min(self.reconnectDelay * 2, 5000);
-    setTimeout(function () {
+    self.reconnectTimer = setTimeout(function () {
+      self.reconnectTimer = null;
       if (!self.ws) self.connect();
     }, delay);
   };
 
+  MqttBridge.prototype.sendSubscribe = function (topic) {
+    if (!this.ws || !this.connected || this.connSubs[topic]) return;
+    var id = this.packetId++;
+    if (this.packetId > 65535) this.packetId = 1;
+    this.connSubs[topic] = true;
+    this.pendingSubs[id] = topic;
+    var body = concat([u16(id), mqttString(topic), new Uint8Array([0])]);
+    try {
+      this.ws.send(packet(8, 2, body));
+    } catch (e) {
+      this.drop(this.ws, "subscribe-send-failed");
+    }
+  };
+
   MqttBridge.prototype.parse = function () {
+    var ws = this.ws;
     var buf = this.buffer;
     while (buf.length > 1) {
       var mult = 1;
@@ -166,12 +253,18 @@
       var pos = 1;
       var byte;
       do {
-        if (pos >= buf.length) return;
+        if (pos >= buf.length) {
+          this.buffer = buf;
+          return;
+        }
         byte = buf[pos++];
         len += (byte & 127) * mult;
         mult *= 128;
       } while (byte & 128);
-      if (buf.length < pos + len) return;
+      if (buf.length < pos + len) {
+        this.buffer = buf;
+        return;
+      }
 
       var header = buf[0];
       var body = buf.subarray(pos, pos + len);
@@ -179,20 +272,48 @@
       var type = header >> 4;
 
       if (type === 2) {
+        // CONNACK: код возврата должен быть 0.
+        var rc = body.length >= 2 ? body[1] : -1;
+        if (rc !== 0) {
+          this.drop(ws, "connack-" + rc);
+          return;
+        }
         this.connected = true;
         this.reconnectDelay = 500;
-        this.subscribe(TOPIC_RES);
-        for (var extra = 0; extra < this.extraTopics.length; extra++) this.subscribe(this.extraTopics[extra]);
-        if (this.readyResolve) this.readyResolve();
-        if (this.pingTimer) clearInterval(this.pingTimer);
+        this.sendSubscribe(TOPIC_RES);
+        for (var extra = 0; extra < this.extraTopics.length; extra++) {
+          this.sendSubscribe(this.extraTopics[extra]);
+        }
+        if (this.ws !== ws) return;
         var self = this;
+        if (this.pingTimer) clearInterval(this.pingTimer);
         this.pingTimer = setInterval(function () {
-          if (self.ws && self.connected) {
+          if (self.ws === ws && self.connected) {
             try {
-              self.ws.send(new Uint8Array([0xc0, 0x00]));
-            } catch (e) {}
+              ws.send(new Uint8Array([0xc0, 0x00]));
+            } catch (e) {
+              self.drop(ws, "ping-send-failed");
+            }
           }
-        }, 25000);
+        }, MQTT_PING_MS);
+        this.maybeReady();
+      } else if (type === 9) {
+        // SUBACK: ready только после подтверждения всех подписок.
+        if (body.length < 3) {
+          this.drop(ws, "bad-suback");
+          return;
+        }
+        var pid = (body[0] << 8) | body[1];
+        var failed = false;
+        for (var i = 2; i < body.length; i++) {
+          if (body[i] === 0x80) failed = true;
+        }
+        if (failed) {
+          this.drop(ws, "suback-failed");
+          return;
+        }
+        delete this.pendingSubs[pid];
+        this.maybeReady();
       } else if (type === 3) {
         if (body.length < 2) continue;
         var topicLen = (body[0] << 8) | body[1];
@@ -201,29 +322,30 @@
         var qos = (header >> 1) & 3;
         if (qos > 0) payload = payload.subarray(2);
         if (this.onPublish) this.onPublish(topic, payload);
+        if (this.ws !== ws) return;
       }
     }
-    this.buffer = buf;
+    if (this.ws === ws) this.buffer = buf;
   };
 
   MqttBridge.prototype.subscribe = function (topic) {
-    if (!this.ws || !this.connected) return;
-    var id = this.packetId++;
-    if (this.packetId > 65535) this.packetId = 1;
-    var body = concat([u16(id), mqttString(topic), new Uint8Array([0])]);
-    this.ws.send(packet(8, 2, body));
+    if (!topic) return;
+    if (this.extraTopics.indexOf(topic) < 0) this.extraTopics.push(topic);
+    if (this.connected) this.sendSubscribe(topic);
   };
 
-  MqttBridge.prototype.publish = function (topic, text) {
+  MqttBridge.prototype.publish = function (topic, text, opts) {
     var self = this;
+    var flags = opts && opts.retain ? 1 : 0;
     return self.readyPromise.then(function () {
-      var pkt = packet(3, 0, concat([mqttString(topic), utf8(text)]));
+      var ws = self.ws;
+      if (!ws || !self.connected) throw new Error("MQTT not connected");
+      var pkt = packet(3, flags, concat([mqttString(topic), utf8(text)]));
       try {
-        self.ws.send(pkt);
+        ws.send(pkt);
       } catch (e) {
-        return self.readyPromise.then(function () {
-          self.ws.send(pkt);
-        });
+        self.drop(ws, "send-failed");
+        throw e;
       }
     });
   };
@@ -231,6 +353,54 @@
   var mqtt = new MqttBridge();
   var pending = new Map();
   var extraHandlers = new Map();
+
+  function stopRetry(entry) {
+    if (entry.retryTimer) {
+      clearInterval(entry.retryTimer);
+      entry.retryTimer = null;
+    }
+  }
+
+  function cleanupEntry(id, entry) {
+    if (pending.get(id) === entry) pending.delete(id);
+    stopRetry(entry);
+    if (entry.signal && entry.onAbort) {
+      try {
+        entry.signal.removeEventListener("abort", entry.onAbort);
+      } catch (e) {}
+    }
+  }
+
+  function failEntry(id, entry, err) {
+    cleanupEntry(id, entry);
+    if (entry.failed) return;
+    entry.failed = true;
+    if (entry.controller) {
+      var c = entry.controller;
+      entry.controller = null;
+      try {
+        c.error(err);
+      } catch (e) {}
+      return;
+    }
+    if (!entry.settled) {
+      entry.settled = true;
+      try {
+        entry.reject(err);
+      } catch (e) {}
+    }
+  }
+
+  // При обрыве MQTT отклоняем ожидающие fetch и аварийно завершаем активные стримы:
+  // иначе вызывающий код (WebRTC-сигналинг) ждал бы ответа до бесконечности.
+  mqtt.onTransportClose = function (reason) {
+    var err = new TypeError("MQTT connection lost: " + reason);
+    var list = [];
+    pending.forEach(function (entry, id) {
+      list.push([id, entry]);
+    });
+    for (var i = 0; i < list.length; i++) failEntry(list[i][0], list[i][1], err);
+  };
 
   function makeHeaders(hs) {
     var headers = new Headers();
@@ -265,14 +435,20 @@
     if (!p) return;
 
     if (msg.error) {
-      pending.delete(msg.id);
-      clearTimeout(p.retryTimer);
-      if (p.signal && p.onAbort) p.signal.removeEventListener("abort", p.onAbort);
-      p.reject(new TypeError("MQTT bridge error: " + msg.error));
+      failEntry(msg.id, p, new TypeError("MQTT bridge error: " + msg.error));
       return;
     }
 
     if (msg.chunkText !== undefined) {
+      if (msg.seq !== p.nextSeq) {
+        failEntry(
+          msg.id,
+          p,
+          new TypeError("MQTT stream gap: expected chunk " + p.nextSeq + ", got " + msg.seq)
+        );
+        return;
+      }
+      p.nextSeq++;
       if (p.controller) {
         try {
           p.controller.enqueue(utf8(msg.chunkText));
@@ -284,11 +460,21 @@
     }
 
     if (msg.done) {
+      if (msg.seq !== p.nextSeq) {
+        failEntry(
+          msg.id,
+          p,
+          new TypeError("MQTT stream ended early: expected " + p.nextSeq + " chunks, got " + msg.seq)
+        );
+        return;
+      }
       if (p.controller) {
-        try {
-          p.controller.close();
-        } catch (e) {}
+        var ctrl = p.controller;
         p.controller = null;
+        try {
+          ctrl.close();
+        } catch (e) {}
+        cleanupEntry(msg.id, p);
       } else {
         p.ended = true;
       }
@@ -296,7 +482,8 @@
     }
 
     // Первый ответ: либо поток, либо полный буфер.
-    clearTimeout(p.retryTimer);
+    if (p.settled) return;
+    stopRetry(p);
     p.tries = 0;
     var status = msg.status || 200;
     var init = { status: status, statusText: msg.statusText || "", headers: makeHeaders(msg.headers) };
@@ -307,24 +494,32 @@
         start: function (c) {
           controller = c;
           p.controller = c;
+          p.settled = true;
           // Буферизуем чанки, которые пришли раньше head (unlikely, но возможно).
           var early = p.earlyChunks || [];
           for (var i = 0; i < early.length; i++) c.enqueue(utf8(early[i]));
           p.earlyChunks = null;
-          if (p.ended) c.close();
+          if (p.ended) {
+            p.ended = false;
+            p.controller = null;
+            try {
+              c.close();
+            } catch (e) {}
+            cleanupEntry(msg.id, p);
+          }
         },
         cancel: function () {
           p.controller = null;
-          pending.delete(msg.id);
-          if (p.signal && p.onAbort) p.signal.removeEventListener("abort", p.onAbort);
+          cleanupEntry(msg.id, p);
         },
       });
+      p.settled = true;
       p.resolve(new Response(stream, init));
       return;
     }
 
-    pending.delete(msg.id);
-    if (p.signal && p.onAbort) p.signal.removeEventListener("abort", p.onAbort);
+    p.settled = true;
+    cleanupEntry(msg.id, p);
     var bytes = base64ToBytes(msg.body || "");
     var noBody = status === 204 || status === 205 || status === 304;
     p.resolve(new Response(noBody ? null : bytes, init));
@@ -413,35 +608,33 @@
           controller: null,
           earlyChunks: [],
           ended: false,
+          nextSeq: 0,
+          settled: false,
+          failed: false,
           send: function () {
             mqtt.publish(TOPIC_REQ, JSON.stringify(msg)).catch(function (err) {
-              if (pending.delete(id)) {
-                if (signal && entry.onAbort) signal.removeEventListener("abort", entry.onAbort);
-                clearTimeout(entry.retryTimer);
-                reject(err);
-              }
+              if (pending.get(id) === entry) failEntry(id, entry, err);
             });
           },
         };
         entry.onAbort = function () {
-          if (pending.delete(id)) {
-            clearTimeout(entry.retryTimer);
-            reject(new DOMException("The operation was aborted.", "AbortError"));
+          if (pending.get(id) === entry) {
+            failEntry(id, entry, new DOMException("The operation was aborted.", "AbortError"));
           }
         };
         // Повтор при потере QoS 0 (MQTT-брокер публичный).
         entry.retryTimer = setInterval(function () {
-          if (!pending.has(id)) {
-            clearInterval(entry.retryTimer);
+          if (pending.get(id) !== entry) {
+            stopRetry(entry);
             return;
           }
           entry.tries++;
           if (entry.tries > 2) {
-            clearInterval(entry.retryTimer);
+            stopRetry(entry);
             return;
           }
           entry.send();
-        }, 6000);
+        }, REQUEST_RETRY_MS);
         if (signal) signal.addEventListener("abort", entry.onAbort, { once: true });
         pending.set(id, entry);
         entry.send();
@@ -449,17 +642,16 @@
     });
   };
 
-  // Pub/sub для служебных сообщений (например, проверки WebRTC перед очередью).
+  // Pub/sub для служебных сообщений (проверка WebRTC, push-снимок очереди).
   window.__mwsMqtt = {
-    publish: function (topic, text) {
-      return mqtt.publish(topic, text);
+    publish: function (topic, text, opts) {
+      return mqtt.publish(topic, text, opts);
     },
     subscribe: function (topic, cb) {
       var list = extraHandlers.get(topic);
       if (!list) {
         list = [];
         extraHandlers.set(topic, list);
-        if (mqtt.extraTopics.indexOf(topic) < 0) mqtt.extraTopics.push(topic);
       }
       if (list.indexOf(cb) < 0) list.push(cb);
       mqtt.subscribe(topic);
