@@ -2,7 +2,8 @@
  * Сторож активной сессии на странице стрима:
  * - шлёт активность (для AFK-таймера гостя);
  * - при уходе со страницы просит мост освободить ход;
- * - следит за retained-снимком очереди и возвращает в лобби, если ход забрал администратор.
+ * - следит за retained-снимком очереди и возвращает в лобби, если ход забрал администратор;
+ * - показывает уведомления «Ваш ход!» и «Осталась 1 минута».
  */
 (function () {
   "use strict";
@@ -22,6 +23,8 @@
   var lastPing = 0;
   var snapshot = null;
   var graceUntil = Date.now() + 5000;
+  var currentTurnMarker = "";
+  var oneMinuteMarker = "";
 
   function ping() {
     var n = Date.now();
@@ -55,7 +58,60 @@
   function validSession() {
     if (!pub || !sid) return false;
     if (snapshot.adminActive && snapshot.adminId === pub && snapshot.adminMarker === sid) return true;
-    return !!(snapshot.active && snapshot.active.id === pub && snapshot.active.marker === sid);
+    return isGuestTurn(snapshot.active);
+  }
+
+  function serverNow() {
+    return snapshot ? snapshot.now + (Date.now() - snapshot.receivedAt) : Date.now();
+  }
+
+  function isGuestTurn(active) {
+    return !!(active && pub && sid && active.id === pub && active.marker === sid);
+  }
+
+  function notifyTurnStart(active) {
+    var seconds = Number(active.turnSeconds) || Number(snapshot.turnSeconds) || 600;
+    var mins = Math.max(1, Math.round(seconds / 60));
+    var note = window.__mwsNotify;
+    if (!note) return;
+    note.toast("Ваш ход!", "Ход " + mins + " мин", 4000);
+    if (!note.turnAlreadyNotified(active.marker)) {
+      note.system("Ваш ход!", "Ход " + mins + " мин", "mws-turn-" + active.marker);
+    }
+  }
+
+  function notifyOneMinute(active) {
+    var note = window.__mwsNotify;
+    if (!note) return;
+    note.toast("Осталась 1 минута", "Ход скоро закончится", 6000);
+    note.system("Осталась 1 минута", "Ход заканчивается через минуту", "mws-minute-" + active.marker);
+  }
+
+  // Сброс/старт уведомлений при смене активного хода (маркер меняется при каждой выдаче хода).
+  function syncTurnNotifications() {
+    if (!snapshot) return;
+    var active = snapshot.active;
+    if (isGuestTurn(active)) {
+      if (active.marker !== currentTurnMarker) {
+        currentTurnMarker = active.marker || "";
+        oneMinuteMarker = "";
+        notifyTurnStart(active);
+      }
+    } else {
+      currentTurnMarker = "";
+      oneMinuteMarker = "";
+    }
+  }
+
+  function checkOneMinute() {
+    if (!snapshot) return;
+    var active = snapshot.active;
+    if (!isGuestTurn(active) || oneMinuteMarker === active.marker) return;
+    if ((Number(active.turnSeconds) || 0) <= 60) return;
+    var remaining = Math.ceil((active.turnEndsAt - serverNow()) / 1000);
+    if (remaining <= 0 || remaining > 60) return;
+    oneMinuteMarker = active.marker;
+    notifyOneMinute(active);
   }
 
   function redirectToLobby() {
@@ -81,7 +137,9 @@
     if (!m || m.v !== 1 || typeof m.now !== "number" || typeof m.expiresAt !== "number") return;
     m.receivedAt = Date.now();
     snapshot = m;
+    syncTurnNotifications();
     checkSession();
+    checkOneMinute();
   }
 
   // Старые ссылки без pub/sid: один раз получаем маркер сессии по токену.
@@ -96,7 +154,9 @@
         }
         sid = st.myMarker;
         if (st.myPublicId) pub = st.myPublicId;
+        syncTurnNotifications();
         checkSession();
+        checkOneMinute();
       })
       .catch(function () {});
   }
@@ -104,4 +164,5 @@
   if (!token || !id) return;
   if (window.__mwsMqtt) window.__mwsMqtt.subscribe(TOPIC_QUEUE, onSnapshot);
   if (!pub || !sid) recoverSession();
+  setInterval(checkOneMinute, 500);
 })();

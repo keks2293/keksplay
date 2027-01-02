@@ -117,8 +117,8 @@
     if ($("netErr").textContent.indexOf(OFFLINE_PREFIX) === 0) $("netErr").textContent = "";
   }
 
-  function openStream(token, marker) {
-    if (launching) return;
+  function openStream(token, marker, force) {
+    if (launching && !force) return;
     launching = true;
     window.location.href =
       "stream.html?hostId=" + HOST_ID +
@@ -126,6 +126,23 @@
       "&token=" + encodeURIComponent(token) +
       "&pub=" + encodeURIComponent(pub) +
       "&sid=" + encodeURIComponent(marker || "");
+  }
+
+  // Короткая пауза, чтобы гость успел увидеть уведомление «Ваш ход!» до перехода в стрим.
+  function startTurn(token, marker) {
+    if (launching) return;
+    launching = true;
+    var seconds = Number(personal && personal.myTurnSeconds) || selectedTurnSeconds || 600;
+    var mins = Math.max(1, Math.round(seconds / 60));
+    var note = window.__mwsNotify;
+    if (note) {
+      note.toast("Ваш ход!", "Ход " + mins + " мин. Открываем стрим…", 2200);
+      if (!note.turnAlreadyNotified(marker)) {
+        note.system("Ваш ход!", "Ход " + mins + " мин. Открываем стрим…", "mws-turn-" + marker);
+      }
+    }
+    render();
+    setTimeout(function () { openStream(token, marker, true); }, 1500);
   }
 
   function openAppPicker(token, marker) {
@@ -161,7 +178,7 @@
       if (TURN_OPTIONS.indexOf(chosen) >= 0) saveTurnSeconds(chosen);
     }
     if (st.myRole === "active" && st.myToken) {
-      openStream(st.myToken, st.myMarker);
+      startTurn(st.myToken, st.myMarker);
       return;
     }
     if (st.myRole === "admin" && st.myToken) {
@@ -227,7 +244,7 @@
 
   function render() {
     if (personal && (personal.myRole === "active" || personal.myRole === "admin") && personal.myToken) {
-      if (personal.myRole === "active") openStream(personal.myToken, personal.myMarker);
+      if (personal.myRole === "active") startTurn(personal.myToken, personal.myMarker);
       else openAppPicker(personal.myToken, personal.myMarker);
       return;
     }
@@ -339,6 +356,8 @@
       return;
     }
     try { localStorage.setItem(NAME_KEY, name); } catch (e) {}
+    // Запрос разрешения на системные уведомления — внутри клика, пока браузер считает это жестом.
+    if (window.__mwsNotify) window.__mwsNotify.requestPermission();
     if (typeof window.__mwsProbe !== "function") {
       $("netErr").textContent = "";
       sendJoin(name);
