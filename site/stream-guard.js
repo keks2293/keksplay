@@ -3,7 +3,8 @@
  * - шлёт активность (для AFK-таймера гостя);
  * - при уходе со страницы просит мост освободить ход;
  * - следит за retained-снимком очереди и возвращает в лобби, если ход забрал администратор;
- * - показывает уведомления «Ваш ход!» и «Осталась 1 минута».
+ * - показывает уведомления «Ваш ход!» и «Осталась 1 минута»;
+ * - рисует поверх стрима таймер оставшегося времени хода (в т.ч. в полноэкранном режиме).
  */
 (function () {
   "use strict";
@@ -25,6 +26,8 @@
   var graceUntil = Date.now() + 5000;
   var currentTurnMarker = "";
   var oneMinuteMarker = "";
+  var countdownEl = null;
+  var countdownTimeEl = null;
 
   function ping() {
     var n = Date.now();
@@ -114,6 +117,74 @@
     notifyOneMinute(active);
   }
 
+  function formatClock(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+  }
+
+  function ensureCountdown() {
+    if (countdownEl) return;
+    countdownEl = document.createElement("div");
+    countdownEl.id = "mws-countdown";
+    countdownEl.setAttribute("role", "timer");
+    countdownEl.setAttribute("aria-label", "Осталось времени хода");
+    countdownEl.style.cssText = [
+      "position:fixed",
+      "top:12px",
+      "right:12px",
+      "z-index:2147483647",
+      "display:none",
+      "align-items:center",
+      "padding:8px 14px",
+      "border-radius:12px",
+      "border:1px solid rgba(148,163,184,.35)",
+      "background:rgba(10,15,25,.80)",
+      "color:#f8fafc",
+      "font:700 20px/1 system-ui,'Segoe UI',Roboto,Arial,sans-serif",
+      "font-variant-numeric:tabular-nums",
+      "letter-spacing:.02em",
+      "box-shadow:0 8px 24px rgba(0,0,0,.45)",
+      "pointer-events:none",
+      "user-select:none",
+      "backdrop-filter:blur(6px)",
+      "-webkit-backdrop-filter:blur(6px)",
+      "transition:background .2s ease,border-color .2s ease,color .2s ease",
+    ].join(";");
+    var label = document.createElement("span");
+    label.textContent = "ХОД";
+    label.style.cssText = "font-size:11px;font-weight:700;letter-spacing:.09em;opacity:.72;margin-right:9px;";
+    countdownTimeEl = document.createElement("span");
+    countdownTimeEl.id = "mws-countdown-time";
+    countdownEl.appendChild(label);
+    countdownEl.appendChild(countdownTimeEl);
+    (document.body || document.documentElement).appendChild(countdownEl);
+  }
+
+  function updateCountdown() {
+    ensureCountdown();
+    var active = snapshot && snapshot.active;
+    if (!isGuestTurn(active)) {
+      countdownEl.style.display = "none";
+      return;
+    }
+    var remaining = Math.ceil((active.turnEndsAt - serverNow()) / 1000);
+    if (!isFinite(remaining) || remaining < 0) remaining = 0;
+    countdownTimeEl.textContent = formatClock(remaining);
+    countdownEl.style.display = "flex";
+    if (remaining <= 60) {
+      countdownEl.style.background = "rgba(185, 28, 28, .88)";
+      countdownEl.style.borderColor = "rgba(248, 113, 113, .85)";
+      countdownEl.style.color = "#fff";
+    } else {
+      countdownEl.style.background = "rgba(10, 15, 25, .80)";
+      countdownEl.style.borderColor = "rgba(148, 163, 184, .35)";
+      countdownEl.style.color = "#f8fafc";
+    }
+    checkOneMinute();
+  }
+
   function redirectToLobby() {
     window.__queueRedirect = true;
     window.location.href = "/";
@@ -139,7 +210,7 @@
     snapshot = m;
     syncTurnNotifications();
     checkSession();
-    checkOneMinute();
+    updateCountdown();
   }
 
   // Старые ссылки без pub/sid: один раз получаем маркер сессии по токену.
@@ -156,7 +227,7 @@
         if (st.myPublicId) pub = st.myPublicId;
         syncTurnNotifications();
         checkSession();
-        checkOneMinute();
+        updateCountdown();
       })
       .catch(function () {});
   }
@@ -164,5 +235,6 @@
   if (!token || !id) return;
   if (window.__mwsMqtt) window.__mwsMqtt.subscribe(TOPIC_QUEUE, onSnapshot);
   if (!pub || !sid) recoverSession();
-  setInterval(checkOneMinute, 500);
+  // Счётчик обновляется локально между снимками, чтобы секунды шли плавно.
+  setInterval(updateCountdown, 250);
 })();
