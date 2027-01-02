@@ -55,6 +55,19 @@
   }
   #nameInput:focus { outline: none; border-color: var(--accent); }
   #nameInput:disabled { opacity: .55; }
+  .duration { margin: 0 0 12px; text-align: left; }
+  .duration-label { color: var(--muted); font-size: 12px; margin: 0 0 6px 2px; }
+  .duration-btns { display: flex; gap: 8px; }
+  .dur-btn {
+    flex: 1; width: auto; padding: 9px 8px; font-size: 14px;
+    background: #0d1117; border: 1px solid var(--line); color: var(--text);
+  }
+  .dur-btn:hover { border-color: var(--accent); filter: none; }
+  .dur-btn.active {
+    background: linear-gradient(180deg, rgba(59, 130, 246, .28), rgba(59, 130, 246, .14));
+    border-color: var(--accent); color: #fff;
+  }
+  .dur-btn:disabled { cursor: default; }
   .err { color: #f87171; font-size: 13px; min-height: 20px; margin: 8px 0 0; }
   .hint { margin: 16px 0 0; font-size: 12px; color: var(--muted); }
   code { color: var(--text); background: #0d1117; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
@@ -101,10 +114,18 @@
     </div>
 
     <input id="nameInput" type="text" maxlength="24" placeholder="Ваше имя" autocomplete="nickname" spellcheck="false" aria-label="Ваше имя">
+    <div class="duration" id="durationBox">
+      <div class="duration-label" id="durationLabel">Длительность хода</div>
+      <div class="duration-btns" role="group" aria-labelledby="durationLabel">
+        <button type="button" class="dur-btn" data-seconds="300" aria-pressed="false">5 мин</button>
+        <button type="button" class="dur-btn active" data-seconds="600" aria-pressed="true">10 мин</button>
+        <button type="button" class="dur-btn" data-seconds="900" aria-pressed="false">15 мин</button>
+      </div>
+    </div>
     <button id="joinBtn">Встать в очередь</button>
     <button id="leaveBtn" class="ghost hidden">Выйти из очереди</button>
     <p class="err" id="netErr"></p>
-    <p class="hint">Ход <code>15 мин</code>, AFK <code>60 с</code>.</p>
+    <p class="hint">Ход <code id="turnHint">10 мин</code>, AFK <code>60 с</code>.</p>
   </main>
 
   <div id="adminModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="adminTitle">

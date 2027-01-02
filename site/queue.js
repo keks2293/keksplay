@@ -7,6 +7,8 @@
   var KEY = "mwsClientId";
   var PUB_KEY = "mwsPublicId";
   var NAME_KEY = "mwsPlayerName";
+  var TURN_KEY = "mwsTurnSeconds";
+  var TURN_OPTIONS = [300, 600, 900];
   var TOPIC_BASE = window.__MWS_MQTT_TOPIC_BASE__ || "keksplay/mws/afh0t0246be8kgn90nynfyw8mm";
   var TOPIC_QUEUE = TOPIC_BASE + "/queue";
   var OFFLINE_PREFIX = "Нет связи с ПК";
@@ -42,6 +44,30 @@
   var personal = null;
   var startedAt = Date.now();
   var offlineShown = false;
+  var selectedTurnSeconds = 600;
+  var durationBtns = document.querySelectorAll(".dur-btn");
+
+  try {
+    var savedTurn = Number(localStorage.getItem(TURN_KEY));
+    if (TURN_OPTIONS.indexOf(savedTurn) >= 0) selectedTurnSeconds = savedTurn;
+  } catch (e) {}
+
+  function saveTurnSeconds(seconds) {
+    var n = Number(seconds);
+    if (TURN_OPTIONS.indexOf(n) < 0) return;
+    selectedTurnSeconds = n;
+    try { localStorage.setItem(TURN_KEY, String(n)); } catch (e) {}
+  }
+
+  function renderDuration(locked) {
+    Array.prototype.forEach.call(durationBtns, function (btn) {
+      var active = Number(btn.getAttribute("data-seconds")) === selectedTurnSeconds;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+      btn.disabled = !!locked;
+    });
+    $("turnHint").textContent = selectedTurnSeconds / 60 + " мин";
+  }
 
   function getPlayerName() {
     return String($("nameInput").value || "").replace(/\s+/g, " ").trim().slice(0, 24);
@@ -129,6 +155,10 @@
     if (st.myPublicId && st.myPublicId !== pub) {
       pub = st.myPublicId;
       try { localStorage.setItem(PUB_KEY, pub); } catch (e) {}
+    }
+    if (st.myRole === "active" || st.myRole === "queued") {
+      var chosen = Number(st.myTurnSeconds);
+      if (TURN_OPTIONS.indexOf(chosen) >= 0) saveTurnSeconds(chosen);
     }
     if (st.myRole === "active" && st.myToken) {
       openStream(st.myToken, st.myMarker);
@@ -248,6 +278,7 @@
     }
     $("nameInput").disabled = queued;
     $("leaveBtn").classList.toggle("hidden", !queued);
+    renderDuration(queued || probeBusy || joining || launching);
   }
 
   function tick() {
@@ -265,7 +296,7 @@
   function sendJoin(name) {
     joining = true;
     render();
-    return api("join", "POST", { id: id, name: name, pub: pub })
+    return api("join", "POST", { id: id, name: name, pub: pub, turnSeconds: selectedTurnSeconds })
       .then(function (res) {
         if (res.status === 200) {
           clearConnectionError();
@@ -333,6 +364,13 @@
   }
 
   $("joinBtn").addEventListener("click", joinQueue);
+  Array.prototype.forEach.call(durationBtns, function (btn) {
+    btn.addEventListener("click", function () {
+      if (btn.disabled) return;
+      saveTurnSeconds(btn.getAttribute("data-seconds"));
+      renderDuration(false);
+    });
+  });
   $("nameInput").addEventListener("input", function () {
     if ($("netErr").textContent.indexOf("Введите имя") === 0) $("netErr").textContent = "";
   });
@@ -387,6 +425,7 @@
   });
 
   if (window.__mwsMqtt) window.__mwsMqtt.subscribe(TOPIC_QUEUE, onSnapshot);
+  renderDuration(false);
   syncPersonal();
   setInterval(tick, 500);
 })();

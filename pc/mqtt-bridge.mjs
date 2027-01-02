@@ -4,8 +4,8 @@
  *
  * 1. Проксирует /api/* со статического сайта (Netlify) на локальный
  *    web-server.exe с заголовком X-Forwarded-User (вход без PIN).
- * 2. Управляет очередью игроков: ход 15 минут, AFK 60 секунд;
- *    пароль (QUEUE_PASSWORD) даёт вход вне очереди и без таймера.
+ * 2. Управляет очередью игроков: ход 5/10/15 минут (по умолчанию 10), AFK 60 секунд;
+ *    пароль (QUEUE_PASSWORD) даёт админ-вход вне очереди и без таймера.
  * 3. Видео/аудио/инпут идут напрямую WebRTC P2P, минуя брокер.
  *
  * Запуск: node pc/mqtt-bridge.mjs
@@ -38,7 +38,8 @@ const FORWARDED_USER = process.env.MWS_FORWARDED_USER || "keks";
 const HOST_ID = Number(process.env.MWS_HOST_ID || "1317501");
 
 const QUEUE_PASSWORD = process.env.QUEUE_PASSWORD || "keks2026";
-const TURN_SECONDS = Number(process.env.TURN_SECONDS || "900");
+const TURN_OPTIONS = [300, 600, 900];
+const TURN_SECONDS = Number(process.env.TURN_SECONDS || "600"); // длительность по умолчанию
 const AFK_SECONDS = Number(process.env.AFK_SECONDS || "60");
 const STATE_FILE = process.env.QUEUE_STATE_FILE || join(dirname(fileURLToPath(import.meta.url)), "queue-state.json");
 const SNAPSHOT_EVERY_MS = Math.max(2000, Number(process.env.QUEUE_SNAPSHOT_EVERY_MS || "10000"));
@@ -400,7 +401,8 @@ let mqtt = null; // MQTT-клиент создаётся в конце файл�
 const queue = [];
 const names = new Map(); // id -> имя гостя
 const publicIds = new Map(); // id -> анонимный публичный id (для retained-снимка)
-let active = null; // { id, token, marker, startedAt, lastActivity, sessionId }
+const turnSecondsById = new Map(); // id -> выбранная длительность хода (сек)
+let active = null; // { id, token, marker, startedAt, lastActivity, sessionId, turnSeconds }
 let admin = null; // { id, token, marker, startedAt, sessionId }
 let snapshotSeq = 0;
 let snapshotTimer = null;
@@ -438,6 +440,15 @@ function cleanName(value) {
     .slice(0, 24);
 }
 
+function cleanTurnSeconds(value) {
+  const n = Number(value);
+  return TURN_OPTIONS.includes(n) ? n : TURN_SECONDS;
+}
+
+function turnSecondsFor(id) {
+  return turnSecondsById.get(id) || TURN_SECONDS;
+}
+
 function nameOf(id) {
   return names.get(id) || "Гость";
 }
@@ -457,7 +468,8 @@ function publicState() {
           id: ensurePublicId(active.id),
           name: nameOf(active.id),
           marker: active.marker,
-          turnEndsAt: active.startedAt + TURN_SECONDS * 1000,
+          turnSeconds: active.turnSeconds,
+          turnEndsAt: active.startedAt + active.turnSeconds * 1000,
           afkEndsAt: active.lastActivity + AFK_SECONDS * 1000,
         }
       : null,
@@ -469,6 +481,7 @@ function publicState() {
     vipId: admin ? ensurePublicId(admin.id) : null,
     vipMarker: admin ? admin.marker : null,
     turnSeconds: TURN_SECONDS,
+    turnOptions: TURN_OPTIONS,
     afkSeconds: AFK_SECONDS,
   };
 }
@@ -516,6 +529,13 @@ try {
       if (pid && queue.includes(key)) publicIds.set(key, pid);
     }
   }
+  if (saved.turnSeconds && typeof saved.turnSeconds === "object") {
+    for (const [id, seconds] of Object.entries(saved.turnSeconds)) {
+      const key = String(id).slice(0, 80);
+      const sec = Number(seconds);
+      if (queue.includes(key) && TURN_OPTIONS.includes(sec)) turnSecondsById.set(key, sec);
+    }
+  }
   for (const id of queue) ensurePublicId(id);
   if (queue.length) log(`[queue] restored ${queue.length} player(s) from ${STATE_FILE}`);
 } catch {}
@@ -530,7 +550,13 @@ function saveState() {
     if (active && names.has(active.id)) savedNames[active.id] = names.get(active.id);
     const savedPublic = {};
     for (const id of queue) savedPublic[id] = ensurePublicId(id);
-    writeFileSync(STATE_FILE, JSON.stringify({ queue, policy, names: savedNames, publicIds: savedPublic }), "utf8");
+    const savedTurns = {};
+    for (const id of queue) if (turnSecondsById.has(id)) savedTurns[id] = turnSecondsById.get(id);
+    writeFileSync(
+      STATE_FILE,
+      JSON.stringify({ queue, policy, names: savedNames, publicIds: savedPublic, turnSeconds: savedTurns }),
+      "utf8",
+    );
   } catch (e) {
     console.error("[queue] cannot save state:", e.message);
   }
@@ -564,7 +590,7 @@ function stateFor(id) {
       ? {
           id: active.id,
           name: nameOf(active.id),
-          remainingSec: Math.max(0, Math.ceil(TURN_SECONDS - (now() - active.startedAt) / 1000)),
+          remainingSec: Math.max(0, Math.ceil(active.turnSeconds - (now() - active.startedAt) / 1000)),
           afkRemainingSec: Math.max(0, Math.ceil(AFK_SECONDS - (now() - active.lastActivity) / 1000)),
         }
       : null,
@@ -576,6 +602,8 @@ function stateFor(id) {
     myMarker,
     myPublicId: publicIds.get(id) || null,
     turnSeconds: TURN_SECONDS,
+    myTurnSeconds: active && active.id === id ? active.turnSeconds : turnSecondsFor(id),
+    turnOptions: TURN_OPTIONS,
     afkSeconds: AFK_SECONDS,
   };
 }
@@ -632,6 +660,7 @@ function promote() {
       startedAt: now(),
       lastActivity: now(),
       sessionId: null,
+      turnSeconds: turnSecondsFor(id),
     };
     ensurePublicId(id);
     saveState();
@@ -651,6 +680,7 @@ async function endActive(reason, requeue = false, skipStop = false) {
   } else {
     names.delete(old.id);
     publicIds.delete(old.id);
+    turnSecondsById.delete(old.id);
   }
   saveState();
   // Игра остаётся запущенной: отключаем только зрителя, чтобы следующий в очереди продолжил.
@@ -664,6 +694,7 @@ async function endAdmin() {
   admin = null;
   names.delete(old.id);
   publicIds.delete(old.id);
+  turnSecondsById.delete(old.id);
   saveState();
   await cancelStream();
   promote();
@@ -689,9 +720,15 @@ async function handleQueueApi(msg) {
     if (!name) return { status: 400, body: { error: "Введите имя" } };
     names.set(id, name);
     ensurePublicId(id, body.pub);
-    if (!queue.includes(id) && !(active && active.id === id) && !(admin && admin.id === id)) {
+    const hasTurnChoice = typeof body.turnSeconds !== "undefined" && body.turnSeconds !== null;
+    const wasQueued = queue.includes(id);
+    if (!wasQueued && !(active && active.id === id) && !(admin && admin.id === id)) {
+      turnSecondsById.set(id, hasTurnChoice ? cleanTurnSeconds(body.turnSeconds) : turnSecondsFor(id));
       queue.push(id);
-      log(`[queue] ${name} (${id}) joined (pos ${queue.length})`);
+      log(`[queue] ${name} (${id}) joined (pos ${queue.length}, turn ${turnSecondsFor(id)}s)`);
+    } else if (wasQueued && hasTurnChoice) {
+      // Гость уже в очереди (например, перезагрузил страницу) — обновляем выбор длительности.
+      turnSecondsById.set(id, cleanTurnSeconds(body.turnSeconds));
     }
     // promote() сам сохранит состояние, если очередь была пуста; иначе сохраняем здесь.
     if (active || admin) saveState();
@@ -701,7 +738,10 @@ async function handleQueueApi(msg) {
 
   if (action === "leave") {
     const i = queue.indexOf(id);
-    if (i >= 0) queue.splice(i, 1);
+    if (i >= 0) {
+      queue.splice(i, 1);
+      turnSecondsById.delete(id);
+    }
     if (active && (active.token === token || active.id === id)) {
       await endActive("leave", false);
     } else if (admin && (admin.token === token || admin.id === id)) {
@@ -710,6 +750,7 @@ async function handleQueueApi(msg) {
       if (!queue.includes(id) && !(active && active.id === id) && !(admin && admin.id === id)) {
         names.delete(id);
         publicIds.delete(id);
+        turnSecondsById.delete(id);
       }
       saveState();
     }
@@ -736,7 +777,10 @@ async function handleQueueApi(msg) {
     const adminId = id || "admin-" + randomBytes(4).toString("hex");
     ensurePublicId(adminId, body.pub);
     const qi = queue.indexOf(adminId);
-    if (qi >= 0) queue.splice(qi, 1);
+    if (qi >= 0) {
+      queue.splice(qi, 1);
+      turnSecondsById.delete(adminId);
+    }
     const oldSessions = new Set();
     if (admin) {
       if (admin.sessionId) oldSessions.add(admin.sessionId);
@@ -778,7 +822,7 @@ setInterval(async () => {
   if (!active) return;
   const elapsed = (now() - active.startedAt) / 1000;
   const idle = (now() - active.lastActivity) / 1000;
-  if (elapsed >= TURN_SECONDS) {
+  if (elapsed >= active.turnSeconds) {
     log(`[queue] turn expired for ${active.id}`);
     await endActive("timeout", true);
   } else if (idle >= AFK_SECONDS) {
